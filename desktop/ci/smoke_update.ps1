@@ -94,6 +94,8 @@ function Show-State($files) {
   Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(powershell|Rscript|Rterm|R|python|nexus-sr-window)\.exe$' } |
     ForEach-Object { Write-Host "    $($_.ProcessId) (from $($_.ParentProcessId)) $($_.CreationDate.ToString('HH:mm:ss')) $($_.CommandLine)" }
 }
+# Una lista de un elemento sale de una funcion como el elemento, y [0] seria su primera letra.
+function First($f) { [string](Lines $f | Select-Object -First 1) }
 function In-Log($t) { @(Lines $LOG | Where-Object { "$_".Contains($t) }).Count }
 function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
 function Starts { @(Lines "$DATA\r_starts.txt").Count }
@@ -110,7 +112,9 @@ function Wait-For($what, $sec, [scriptblock]$ok) {
   }
   throw "FAILED: $what (after $sec s): windows $((Windows).Count), R starts $(Starts), serving '$(Serving)', result $(Result | ConvertTo-Json -Compress)"
 }
-function Must($what, $cond) { if (-not $cond) { throw "FAILED: $what" }; Write-Host "OK: $what" }
+# Un fallo aqui no para: que en una sola pasada se vean todos. Al final cuenta.
+$script:Bad = 0
+function Must($what, $cond) { if ($cond) { Write-Host "OK: $what" } else { $script:Bad++; Write-Host "FAILED: $what" } }
 function Stage($ver, $winver) {
   $d = Join-Path $UPD "$ver\app"
   New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
@@ -135,7 +139,7 @@ function Settled($ver, $winver, $starts) {
   Start-Sleep -Seconds 3
   Must "$ver is what runs, once" ((Serving) -eq $ver -and (Starts) -eq ($script:starts + $starts))
   Write-Host "    windows $((Windows).Count) ($(Lines "$HOME_WIN\VERSION")), browser $((In-Log 'Opening the browser') - $script:web), dialogs $((Dialogs).Count) $((Dialogs).MainWindowTitle)"
-  Must "one window ($winver), no browser, no error on screen" ((Windows).Count -eq 1 -and (Lines "$HOME_WIN\VERSION")[0] -eq $winver -and
+  Must "one window ($winver), no browser, no error on screen" ((Windows).Count -eq 1 -and (First "$HOME_WIN\VERSION") -eq $winver -and
     (In-Log "Opening the browser") -eq $script:web -and (Dialogs).Count -eq 0)
 }
 
@@ -150,7 +154,7 @@ try {
   Update "published" "9.1.0"
   Wait-For "$FROM says whether it could start the updater" 60 { Test-Path "$DATA\launched.txt" }
   Start-Sleep -Seconds 1
-  $said = Lines "$DATA\launched.txt"
+  $said = @(Lines "$DATA\launched.txt")
   if ($said[0] -eq "FALSE") {
     # Lo que les pasa a los alumnos de la 1.13.0: no se actualiza, pero no pierden Nexus.
     Write-Host "NOTE: $FROM cannot start it here: $($said[1])"
@@ -164,15 +168,15 @@ try {
   Must "the result says from where to where" ((Result).from -eq $FROM -and (Result).to -eq "9.1.0")
   Must "what was next to the app is still there" ((Test-Path "$APP\data\mine.txt") -and (Test-Path "$APP\installers\r.txt") -and (Test-Path "$APP\unins000.dat"))
   Must "what the new version does not bring is gone" (-not (Test-Path "$APP\R\gone_in_the_new_one.R"))
-  Must "the previous version is kept, the prepared one is not" ((Lines "$APP.old\VERSION")[0] -eq $FROM -and -not (Test-Path "$UPD\9.1.0"))
+  Must "the previous version is kept, the prepared one is not" ((First "$APP.old\VERSION") -eq $FROM -and -not (Test-Path "$UPD\9.1.0"))
 
   Write-Host "== 2. with the window open, without processx"
-  $old = (Windows)[0].Id
+  $old = @(Windows)[0].Id
   $null = Stage "9.2.0" "1.0.1"
   Update "system2" "9.2.0"
   Wait-For "updated and shown in the new window" 120 { (Result).ok -eq $true -and (Shown) }
   Settled "9.2.0" "1.0.1" 1
-  Must "it is not the old window" ((Windows)[0].Id -ne $old)
+  Must "it is not the old window" (@(Windows)[0].Id -ne $old)
 
   Write-Host "== 3. something holds back the window's .exe"
   $d = Stage "9.3.0" "1.0.2"
@@ -191,7 +195,9 @@ try {
   Update "processx" "9.4.0"
   Wait-For "it says it failed, and 9.3.0 is back" 150 { (Result).ok -eq $false -and (Serving) -eq "9.3.0" }
   Settled "9.3.0" "1.0.1" 2
-  Must "nothing of the failed one is left in the app" (-not (Test-Path "$APP\broken.txt") -and (Lines "$APP\VERSION")[0] -eq "9.3.0")
+  Must "nothing of the failed one is left in the app" (-not (Test-Path "$APP\broken.txt") -and (First "$APP\VERSION") -eq "9.3.0")
+  if ($script:Bad) { throw "$($script:Bad) checks failed" }
+  Write-Host "ALL OK"
 } finally {
   Write-Host "---- state"; Show-State @($LOG, "$UPD\apply.log", "$UPD\applier_out.log", "$UPD\applier_started.txt")
   Write-Host "---- launched"; Lines "$DATA\launched.txt" | ForEach-Object { Write-Host "    $_" }
