@@ -54,7 +54,7 @@ repeat {
       code <- sub("cleanup = FALSE,$", "cleanup = FALSE, windows_detached_process = FALSE,", code)
     eval(parse(text = code), globalenv())
     ok <- nexus_update_launch_applier(file.path(data, "updates", g[2], "app"), getwd(), g[2], data, port = 7878L)
-    writeLines(c(isTRUE(ok), attr(ok, "error")), file.path(data, "launched.txt"))
+    writeLines(as.character(c(isTRUE(ok), attr(ok, "error"))), file.path(data, "launched.txt"))
     if (isTRUE(ok)) { Sys.sleep(1.5); quit(save = "no", status = 0, runLast = FALSE) }
   }
   Sys.sleep(0.5)
@@ -134,6 +134,7 @@ function Shown { (In-Log "Nexus SR is open in its own window") -gt $script:shown
 function Settled($ver, $winver, $starts) {
   Start-Sleep -Seconds 3
   Must "$ver is what runs, once" ((Serving) -eq $ver -and (Starts) -eq ($script:starts + $starts))
+  Write-Host "    windows $((Windows).Count) ($(Lines "$HOME_WIN\VERSION")), browser $((In-Log 'Opening the browser') - $script:web), dialogs $((Dialogs).Count) $((Dialogs).MainWindowTitle)"
   Must "one window ($winver), no browser, no error on screen" ((Windows).Count -eq 1 -and (Lines "$HOME_WIN\VERSION")[0] -eq $winver -and
     (In-Log "Opening the browser") -eq $script:web -and (Dialogs).Count -eq 0)
 }

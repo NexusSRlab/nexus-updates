@@ -29,9 +29,20 @@ $SHINY_PORT = 7878
 # Several launchers can write at once (someone clicking the icon three times):
 # the file is busy for a moment, so try again instead of losing the line.
 function Log($msg) {
-  $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-  for ($try = 0; $try -lt 5; $try++) {
-    try { Add-Content -Path $LOG_FILE -Value "[$ts] $msg" -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 40 }
+  Add-LogLine "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] $msg"
+}
+# Not Add-Content: in PowerShell 5.1, when two launchers write at the same moment
+# (several clicks), the one that fails can keep the file open and locked for as
+# long as it lives - the whole session - and nothing else reaches the log.
+function Add-LogLine($line) {
+  for ($try = 0; $try -lt 10; $try++) {
+    $f = $null
+    try {
+      $f = New-Object IO.FileStream($LOG_FILE, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+      $b = [Text.Encoding]::Default.GetBytes("$line`r`n")
+      $f.Write($b, 0, $b.Length)
+      return
+    } catch { Start-Sleep -Milliseconds 30 } finally { if ($f) { $f.Dispose() } }
   }
 }
 
@@ -345,7 +356,7 @@ if ($InstallPackages) {
   & $RSCRIPT --vanilla (Join-Path $DIR "install_core_packages.R") 2>&1 | ForEach-Object {
     $line = "$_"
     Write-Host $line
-    try { Add-Content -Path $LOG_FILE -Value $line -ErrorAction Stop } catch {}
+    Add-LogLine $line
   }
   $rc = $LASTEXITCODE
   Log "[INSTALL] install_core_packages.R finished with code $rc"

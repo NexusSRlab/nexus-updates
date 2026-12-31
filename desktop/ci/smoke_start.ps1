@@ -104,7 +104,8 @@ try {
   Check "a second click starts nothing" 1
 
   # Varias veces: lo que depende de quien llega antes no falla siempre.
-  foreach ($round in 1..3) {
+  $rounds = 5
+  foreach ($round in 1..$rounds) {
     Stop-All
     Remove-Item -Recurse -Force $HOME_WIN
     $n = In-Log $shown
@@ -123,7 +124,7 @@ try {
   $n = In-Log $shown
   $env:NEXUS_AFTER_UPDATE = "1"; $null = Click; Remove-Item Env:NEXUS_AFTER_UPDATE
   Wait-For "update: the new window shows it" 60 { (In-Log $shown) -gt $n }
-  Check "update: one R, one window" 5
+  Check "update: one R, one window" (2 + $rounds)
   if ((Windows)[0].Id -eq $old -or (Get-Content "$HOME_WIN\VERSION") -ne "1.0.1") { throw "FAILED: update: the old window is still there" }
 
   Stop-All
@@ -131,7 +132,7 @@ try {
   # Sin argumentos, como desde un icono anclado: la carpeta ya la conoce.
   Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN
   Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
-  Check "opened from the window: one R, one window" 6
+  Check "opened from the window: one R, one window" (3 + $rounds)
   if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the packages were installed again" }
 } finally {
   Write-Host "---- state"; Show-State @($LOG)

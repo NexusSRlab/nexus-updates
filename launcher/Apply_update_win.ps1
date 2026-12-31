@@ -39,7 +39,6 @@ $ErrorActionPreference = "Continue"
 # a copy of this script through WMI - its processes belong to the WMI service,
 # not to R's job - and leave. R closes about 1.5 s after starting us, so this
 # goes first, before anything slower.
-$script:DetachNote = ""
 if (-not $Detached) {
   $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Detached" +
          " -ParentPid $ParentPid -AppDir `"$AppDir`" -StagedDir `"$StagedDir`" -Version `"$Version`"" +
@@ -49,10 +48,17 @@ if (-not $Detached) {
     $si.ShowWindow = 0
     $r = ([wmiclass]"Win32_Process").Create($cmd, $null, $si)
     if ($r.ReturnValue -eq 0) { exit 0 }
-    $script:DetachNote = "WMI could not start the applier outside R's job (code $($r.ReturnValue)); trying from here."
-  } catch {
-    $script:DetachNote = "WMI could not start the applier outside R's job ($($_.Exception.Message)); trying from here."
-  }
+    $why = "code $($r.ReturnValue)"
+  } catch { $why = $_.Exception.Message }
+  # Still inside R's job: the moment the app closes, Windows kills us halfway.
+  # So leave without the "alive" signal below: the app (1.11.0 on) stays open
+  # and offers the download instead of closing for nothing.
+  try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "updates") | Out-Null
+    Add-Content -Path (Join-Path $DataDir "updates\apply.log") -ErrorAction Stop -Value (
+      "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] WMI could not start the applier outside R's job ($why). Nothing was changed.")
+  } catch {}
+  exit 1
 }
 
 # --- Tell the app we are alive ---
@@ -180,7 +186,6 @@ function Rollback($why) {
 
 Log "Updating Nexus SR $From -> $Version"
 if ($Detached) { Log "Running outside R's job (PID $PID)." }
-if ($script:DetachNote) { Log $script:DetachNote }
 
 # 1) Wait for the old R to close (the app closes itself).
 try {

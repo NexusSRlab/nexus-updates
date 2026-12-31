@@ -15,14 +15,28 @@ if (-not $After) {
   Set-MpPreference -MAPSReporting Advanced -CloudBlockLevel High -PUAProtection Enabled
   try { Update-MpSignature -ErrorAction Stop } catch { Write-Host "signatures: $($_.Exception.Message)" }
   Start-Sleep -Seconds 5
+  # Al cambiar de motor el servicio se reinicia, y mientras no analiza nada.
+  for ($i = 0; $i -lt 60; $i++) {
+    $s = Get-MpComputerStatus -ErrorAction SilentlyContinue
+    if ($s.RealTimeProtectionEnabled -and $s.AntivirusSignatureVersion) { break }
+    Start-Sleep -Seconds 2
+  }
 }
 $s = Get-MpComputerStatus
 Write-Host "Defender: real time $($s.RealTimeProtectionEnabled), behaviour $($s.BehaviorMonitorEnabled), signatures $($s.AntivirusSignatureVersion) ($($s.AntivirusSignatureLastUpdated))"
 $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
 function Scan($f) {
-  $o = & $mp -Scan -ScanType 3 -File $f -DisableRemediation 2>&1 | Out-String
-  return @{ code = $LASTEXITCODE; out = $o }
+  # El codigo 2 es "hay amenazas" y tambien "no he podido": solo vale lo que dice.
+  for ($i = 0; $i -lt 6; $i++) {
+    $o = & $mp -Scan -ScanType 3 -File $f -DisableRemediation 2>&1 | Out-String
+    $c = $LASTEXITCODE
+    if ($o -notmatch 'Failed with hr|\[Failed\]') { break }
+    Start-Sleep -Seconds 10
+  }
+  $v = "could not scan"
+  if ($o -match 'found \d+ threat|Threat\s+information') { $v = "threat" } elseif ($c -eq 0 -and $o -match 'found no threats') { $v = "clean" }
+  return @{ code = $c; out = $o; verdict = $v }
 }
 if (-not $After) {
   $t = Join-Path $env:TEMP "control_$(Get-Random).txt"
@@ -32,7 +46,7 @@ if (-not $After) {
   if ($held) { Write-Host "OK: control, stopped in real time" }
   else {
     $r = Scan $t
-    if ($r.code -ne 2) { Write-Host $r.out; throw "FAILED: control: Defender does not detect the test file (code $($r.code)); its verdict means nothing here" }
+    if ($r.verdict -ne "threat") { Write-Host $r.out; throw "FAILED: control: Defender does not detect the test file (code $($r.code)); its verdict means nothing here" }
     Write-Host "OK: control, detected by the scan (not in real time)"
   }
   Remove-Item $t -Force -ErrorAction SilentlyContinue
@@ -41,7 +55,7 @@ $bad = $false
 foreach ($f in $Files) {
   $full = (Resolve-Path $f).Path
   $r = Scan $full
-  if ($r.code -eq 0) { Write-Host "OK: clean, $(Split-Path $full -Leaf)" } else { $bad = $true; Write-Host "FAILED: $full (code $($r.code))"; Write-Host $r.out }
+  if ($r.verdict -eq "clean") { Write-Host "OK: clean, $(Split-Path $full -Leaf)" } else { $bad = $true; Write-Host "FAILED: $($r.verdict), $full (code $($r.code))"; Write-Host $r.out }
 }
 # Lo que haya parado por su cuenta, sin contar el control.
 foreach ($d in @(Get-MpThreatDetection -ErrorAction SilentlyContinue)) {

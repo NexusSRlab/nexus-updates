@@ -148,24 +148,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # En ARM, R no tiene binario de processx: solo puede ir por WMI.
+        # En ARM, con el R x64 emulado, que es el que usa Nexus alli.
         include:
           - {os: windows-2022, need: D-with-console}
           - {os: windows-2025, need: D-with-console}
-          - {os: windows-11-arm, need: F-system2-wmi}
+          - {os: windows-11-arm, need: D-with-console}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: r-lib/actions/setup-r@v2
+        if: runner.arch != 'ARM64'
         with:
           r-version: 'release'
+
+      - name: R x64 on ARM
+        if: runner.arch == 'ARM64'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
+          $u = "https://cloud.r-project.org/bin/windows/base/"
+          $f = [regex]::Match((Invoke-WebRequest -UseBasicParsing "${u}release.html").Content, 'R-[\d.]+-win\.exe').Value
+          Invoke-WebRequest -UseBasicParsing "$u$f" -OutFile "$env:RUNNER_TEMP\$f"
+          Start-Process "$env:RUNNER_TEMP\$f" -Wait -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=C:\Rx64"
+          Add-Content $env:GITHUB_PATH "C:\Rx64\bin"
 
       - name: Ways to launch
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
+          Rscript -e "cat(R.version.string, R.version[['arch']])"
           New-Item -ItemType Directory rlib | Out-Null
           Rscript -e "install.packages('processx', lib = 'rlib', repos = 'https://cloud.r-project.org', type = 'binary')"
           .\desktop\ci\probe_launch.ps1 -Lib (Resolve-Path rlib).Path -Need ${{ matrix.need }}
