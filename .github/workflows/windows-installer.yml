@@ -94,7 +94,7 @@ jobs:
 
           $dir = Join-Path $env:LOCALAPPDATA "Programs\Nexus SR"
           $faltan = @()
-          foreach ($f in @("Nexus SR.vbs","Start_NexusSR.bat","app.R","run_app.R","VERSION","nexus.ico","R","www")) {
+          foreach ($f in @("Nexus SR.vbs","Start_NexusSR.bat","app.R","run_app.R","VERSION","nexus.ico","R","www","window\nexus-sr-window.exe","window\VERSION")) {
             if (-not (Test-Path (Join-Path $dir $f))) { $faltan += $f }
           }
           if ($faltan.Count -gt 0) { throw "Faltan tras instalar: $($faltan -join ', ')" }
@@ -160,6 +160,18 @@ jobs:
           $cands = @(Get-RscriptCandidates)
           if ($cands.Count -eq 0 -or $cands[0] -ne $fake) { throw "No tiene en cuenta la ruta elegida a mano: $($cands -join ' | ')" }
           Write-Host "Ruta elegida a mano: primer candidato, OK"
+
+      # F-0134: la ventana de Nexus, tal como la abre el lanzador instalado: que se
+      # instale, ensene Nexus, y que si falla salga el navegador.
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: El lanzador ensena Nexus en su ventana
+        shell: powershell
+        timeout-minutes: 6
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\Nexus SR"
+          .\src\desktop\ci\smoke_launcher.ps1 -Launcher "$dir\Start_NexusSR_win.ps1" -Exe "$dir\window\nexus-sr-window.exe"
 
       - name: Adjuntar el instalador a la release
         shell: pwsh
