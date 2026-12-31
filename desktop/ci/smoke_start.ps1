@@ -107,7 +107,8 @@ try {
 
   Stop-All
   if (Test-Path $READY) { Remove-Item $READY }
-  Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN -ArgumentList "--app-dir `"$DIR`""
+  # Sin argumentos, como desde un icono anclado: la carpeta ya la conoce.
+  Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN
   Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
   Check "opened from the window: one R, one window" 4
   if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the packages were installed again" }
