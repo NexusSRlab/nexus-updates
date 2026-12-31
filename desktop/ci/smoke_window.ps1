@@ -71,6 +71,7 @@ Set-Content -Path $serve -Encoding ASCII -Value @(
   "        if self.path == '/': open(sys.argv[3], 'a').write('/\n')",
   "        if self.path == '/' and os.path.exists('../blank'): self.close_connection = True; return",
   "        super().do_GET()",
+  "    def end_headers(self): self.send_header('Cache-Control', 'no-store'); super().end_headers()",
   "    def log_message(self, *a): pass",
   "http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()")
 # El lanzador de mentira: sirve la carpeta, como haria R.

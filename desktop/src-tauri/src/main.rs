@@ -738,7 +738,7 @@ fn use_browser(app: tauri::AppHandle) {
 /// Si la ventana lleva oculta más del límite, la app sale sola (y Exit apaga R).
 /// También si desinstalan Nexus: el desinstalador de antes de la 1.14 no la conoce.
 fn idle_watch(app: tauri::AppHandle) {
-    let (mut had, mut gone) = (false, 0);
+    let (mut had, mut gone) = (app_dir().is_some(), 0);
     loop {
         thread::sleep(Duration::from_secs(15));
         if !own_r() {
