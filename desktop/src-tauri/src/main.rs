@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_window_that_fits_stays_where_it_was() {
-        assert_eq!(fit((100.0, 50.0, 1000.0, 600.0), &[LAPTOP]), Some((100.0, 50.0, 1000.0, 600.0)));
+        assert_eq!(fit((100.0, 50.0, 1000.0, 500.0), &[LAPTOP]), Some((100.0, 50.0, 1000.0, 500.0)));
         assert_eq!(fit((1400.0, 60.0, 1440.0, 900.0), &[LAPTOP, EXTERNAL]), Some((1400.0, 60.0, 1440.0, 900.0)));
     }
 
