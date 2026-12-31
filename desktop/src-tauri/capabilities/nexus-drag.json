@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "nexus-drag",
+  "description": "Solo macOS: la barra de Nexus (servida en 127.0.0.1) puede mover y maximizar la ventana.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
+  },
+  "permissions": [
+    "core:window:allow-outer-position",
+    "core:window:allow-scale-factor",
+    "core:window:allow-set-position",
+    "core:window:allow-toggle-maximize"
+  ],
+  "platforms": [
+    "macOS"
+  ]
+}

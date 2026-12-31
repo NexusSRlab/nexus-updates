@@ -1,0 +1,49 @@
+name: Ventana (Windows)
+
+# Compila la ventana propia de Nexus para Windows y comprueba que abre (F-0134).
+#
+# Se ejecuta en NexusSRlab/nexus-updates (público, minutos gratis); la fuente de
+# verdad es build_assets/window-windows.yml del repositorio de la app. No lo edites
+# allí: tools/window/publish_source.sh sube este fichero y la carpeta desktop/.
+# El .exe queda como artefacto, y build_release.sh lo mete en el paquete.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/window-windows.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target
+          key: window-win-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+
+      - name: Build
+        working-directory: desktop/src-tauri
+        run: cargo build --release --locked
+
+      - name: Smoke test
+        shell: powershell        # 5.1, el que tienen los alumnos
+        timeout-minutes: 8
+        run: .\desktop\ci\smoke_window.ps1 -Exe "desktop\src-tauri\target\release\nexus-sr-window.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-window-win
+          path: desktop/src-tauri/target/release/nexus-sr-window.exe
+          retention-days: 90

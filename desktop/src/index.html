@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nexus SR</title>
+<!-- Pantalla de la carcasa mientras arranca R. Es una copia de la de Nexus
+     (#nexus-splash en app.R: mismo logo, tamaño, fondo, barra y recuadro) para
+     que el paso de una a otra no se note. Si se cambia aquella, cambiar esta. -->
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #fafbfc 0%, #e8eaee 100%);
+    font-family: system-ui, -apple-system, sans-serif;
+    -webkit-user-select: none; cursor: default;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: linear-gradient(135deg, #1b1f26 0%, #2f3540 100%); }
+    .tips { background: #242932 !important; border-color: #2f3540 !important; }
+  }
+  img { width: 520px; max-width: 90vw; margin-bottom: 24px; animation: nx-pulse 2s ease-in-out infinite; }
+  .bar { width: 260px; height: 6px; background: #e8eaee; border-radius: 4px; overflow: hidden; margin-bottom: 10px; }
+  .fill { position: relative; width: 4%; height: 100%; border-radius: 4px;
+          background: linear-gradient(90deg, #2563eb, #06b6d4); overflow: hidden; }
+  .fill::after { content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 100%);
+    animation: nx-shine 1.4s linear infinite; }
+  .msg { font-size: .88rem; color: #5a6474; font-weight: 500; letter-spacing: .02em; margin-bottom: 32px; }
+  .tips { max-width: 520px; text-align: center; padding: 20px 30px; background: #fff;
+          border-radius: 12px; border: 1px solid #e8eaee; }
+  .tips b { display: block; font-size: .82rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: .08em; color: #1d4ed8; margin-bottom: 8px; }
+  .tips span { font-size: 1rem; color: #5a6474; line-height: 1.6; }
+  @keyframes nx-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  @keyframes nx-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .7; transform: scale(.97); } }
+  #err { display: none; max-width: 460px; text-align: center; margin-top: 18px; font-size: 13px; color: #a32d2d; }
+  body.failed .bar, body.failed .tips { display: none; }
+  body.failed #err { display: block; }
+</style>
+</head>
+<body data-tauri-drag-region="deep">
+  <img src="logo.png" alt="Nexus SR">
+  <div class="bar"><div class="fill"></div></div>
+  <div class="msg" id="msg">Loading Nexus SR...</div>
+  <div class="tips"><b>&#x1f4a1; Did you know?</b><span>The Smart Prioritization uses active learning to rank the most relevant studies first.</span></div>
+  <div id="err"></div>
+  <script>
+    // Primer arranque: el lanzador está instalando los paquetes de R.
+    window.nexusSlow = function () {
+      document.getElementById("msg").textContent = "Still working. The first time, installing what Nexus SR needs can take 10 to 25 minutes.";
+    };
+    // La ventana (main.rs) llama a esto si R no llega a arrancar.
+    window.nexusFailed = function (text) {
+      document.body.classList.add("failed");
+      document.getElementById("msg").textContent = "Nexus SR could not start.";
+      document.getElementById("err").textContent = text;
+    };
+  </script>
+</body>
+</html>

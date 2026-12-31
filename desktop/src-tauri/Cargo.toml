@@ -1,0 +1,26 @@
+[package]
+name = "nexus-sr-window"
+version = "1.0.0"
+description = "La ventana propia de Nexus SR (F-0134)"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Solo para colocar el semáforo de macOS sobre la barra de Nexus (las mismas
+# versiones que ya usa Tauri).
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
