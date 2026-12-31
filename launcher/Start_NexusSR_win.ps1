@@ -594,7 +594,9 @@ function Get-NexusWindow {
 # Remembered, so that whoever had it in front is not left with nothing.
 $script:ClosedWindow = $false
 function Close-NexusWindow($procs) {
-  if (@($procs).Count -gt 0) { $script:ClosedWindow = $true }
+  # With no window open PowerShell passes $null, and @($null) counts as one.
+  $procs = @($procs | Where-Object { $_ })
+  if ($procs.Count -gt 0) { $script:ClosedWindow = $true }
   foreach ($w in $procs) { try { $w.Kill(); $null = $w.WaitForExit(5000) } catch {} }
 }
 
@@ -696,7 +698,9 @@ function Open-NexusWindow {
     }
     Start-Sleep -Milliseconds 300
   }
-  if (-not $w.HasExited) { Close-NexusWindow @($w) }   # not both: window and browser
+  # Not both, window and browser. This one was ours: it does not count as a window
+  # the student had open.
+  if (-not $w.HasExited) { try { $w.Kill(); $null = $w.WaitForExit(5000) } catch {} }
   Set-WindowFailed "The window did not show Nexus SR in $WIN_WAIT_SEC s."
   return $false
 }

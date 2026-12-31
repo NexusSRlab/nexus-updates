@@ -4,6 +4,8 @@
 #   3. Con Nexus apagado, llama ella al lanzador y acaba mostrandolo.
 #   4. Cerrada (= oculta) y con Nexus apagado, reabrirla lo arranca otra vez.
 #   5. Si el lanzador falla, no se queda esperando para siempre.
+#   6. Con Nexus en marcha pero sin que su pagina llegue, no dice que se ve.
+#   7. Si desinstalan Nexus, se cierra sola.
 # Deja capturas de pantalla en -Shots para poder verla.
 # No dice nada de Defender ni de Smart App Control: eso solo se ve en un equipo real.
 # ASCII y PowerShell 5.1, como los lanzadores.
@@ -67,6 +69,7 @@ Set-Content -Path $serve -Encoding ASCII -Value @(
   "class H(http.server.SimpleHTTPRequestHandler):",
   "    def do_GET(self):",
   "        if self.path == '/': open(sys.argv[3], 'a').write('/\n')",
+  "        if self.path == '/' and os.path.exists('../blank'): self.close_connection = True; return",
   "        super().do_GET()",
   "    def log_message(self, *a): pass",
   "http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()")
@@ -137,6 +140,25 @@ try {
   Remove-Item "$work\broken"
   Start-Process $Exe
   Wait-Ready "opening it again retries" 60
+
+  # Nexus contesta, pero a la ventana no le llega la pagina (un filtro, por ejemplo):
+  # si dijera que se ve, el lanzador no abriria el navegador.
+  Get-Process -Name $name | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  Set-Content "$work\blank" "1"; Remove-Item $ready; Remove-Item $hits -ErrorAction SilentlyContinue
+  Start-Process $Exe -ArgumentList $a
+  Start-Sleep -Seconds 15
+  Assert-Loaded "blank page"
+  if (Test-Path $ready) { throw "FAILED: it says Nexus is showing and it is not" }
+  Write-Host "OK: a page that never arrives does not count as shown"
+  Remove-Item "$work\blank"
+  Start-Process $Exe -ArgumentList $a
+  Wait-Ready "opening it again loads it" 30
+
+  Remove-Item "$app\Start_NexusSR_win.ps1"
+  for ($i = 0; $i -lt 120 -and (Windows-Open) -gt 0; $i++) { Start-Sleep 1 }
+  if ($i -ge 120) { throw "FAILED: Nexus was uninstalled and the window is still there" }
+  Write-Host "OK: with Nexus uninstalled it closes by itself ($i s)"
   Write-Host "All good."
 } finally {
   Write-Host "---- window log"

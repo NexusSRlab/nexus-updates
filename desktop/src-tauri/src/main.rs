@@ -3,14 +3,15 @@
 // Sustituye al navegador, no al lanzador. Buscar e instalar R, los paquetes y los
 // errores siguen siendo cosa de Start_NexusSR.command / Start_NexusSR_win.ps1:
 //   1. El lanzador arranca Nexus y abre esta ventana con --port y --app-dir.
-//   2. La ventana espera a que /nexus-alive.txt responda y muestra Nexus. Cuando lo
-//      ha cargado escribe ready.txt: si el lanzador no lo ve, abre el navegador.
+//   2. La ventana espera a que /nexus-alive.txt responda y muestra Nexus. Cuando la
+//      página dice que se ve (page.js) escribe ready.txt: si el lanzador no lo ve, abre el navegador.
 //   3. Si se abre sola (Dock, barra de tareas, inicio de sesión) y Nexus está
 //      apagado, llama ella al lanzador.
 //   4. Cerrarla la oculta; salir no mata R: sin nadie conectado, Nexus se apaga
 //      solo al acabar su período de gracia.
 // Con --own-r (la carcasa de desarrollo) arranca y apaga su propio R.
-// La página de Nexus solo puede mover la ventana y cambiar el zoom (capabilities).
+// La página de Nexus solo puede mover la ventana, cambiar el zoom y decir que se ve
+// (capabilities).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -163,13 +164,16 @@ pub fn nexus_alive() -> bool {
     body.contains("Nexus SR")
 }
 
-/// El idioma elegido en Nexus (.lang_pref, en la carpeta de datos).
-fn spanish() -> bool {
-    let d = match env::var_os("NEXUS_DATA_DIR") {
+fn prefs_dir() -> PathBuf {
+    match env::var_os("NEXUS_DATA_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => sys::data_dir(),
-    };
-    fs::read_to_string(d.join(".lang_pref")).is_ok_and(|l| l.trim().starts_with("es"))
+    }
+}
+
+/// El idioma elegido en Nexus (.lang_pref, en la carpeta de datos).
+fn spanish() -> bool {
+    fs::read_to_string(prefs_dir().join(".lang_pref")).is_ok_and(|l| l.trim().starts_with("es"))
 }
 
 pub fn tr(en: &'static str, es: &'static str) -> &'static str {
@@ -208,14 +212,19 @@ fn show_nexus(app: &tauri::AppHandle) {
     }
 }
 
-/// Le dice al lanzador que la ventana está mostrando Nexus.
-fn mark_ready() {
+/// La página de Nexus dice que se ve (page.js), y se le cuenta al lanzador.
+#[tauri::command]
+fn nx_ready() {
+    PAGE_HERE.store(true, Ordering::SeqCst);
     let _ = fs::write(window_home().join("ready.txt"), env!("CARGO_PKG_VERSION"));
 }
 
 /// La última carga de Nexus acabó bien. WebView2 da por «terminada» también su
 /// página de error, y al volver a la ventana hay que saber si es esa.
 static PAGE_OK: AtomicBool = AtomicBool::new(true);
+
+/// La página que se está cargando ya ha dicho que se ve.
+static PAGE_HERE: AtomicBool = AtomicBool::new(false);
 
 fn is_splash(url: &Url) -> bool {
     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
@@ -233,11 +242,11 @@ fn page_loaded(app: &tauri::AppHandle, url: &Url) {
         thread::spawn(|| {
             let ok = (0..3).any(|i| {
                 thread::sleep(Duration::from_secs(i));
-                nexus_alive()
+                PAGE_HERE.load(Ordering::SeqCst)
             });
             PAGE_OK.store(ok, Ordering::SeqCst);
-            if ok {
-                mark_ready();
+            if !ok {
+                log("la página de Nexus no se ha llegado a ver");
             }
         });
     }
@@ -384,7 +393,7 @@ fn wake(app: tauri::AppHandle) {
             let _ = w.navigate(nexus_url());
         } else {
             let _ = w.eval(RECONNECT);
-            mark_ready();
+            let _ = w.eval("window.__nexusHere && window.__nexusHere()");
         }
         return;
     }
@@ -609,7 +618,9 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     };
     let w = sys::title_bar(b)
         .on_page_load(|w, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                PAGE_HERE.store(false, Ordering::SeqCst);
+            } else {
                 let z = *w.app_handle().state::<Zoom>().0.lock().unwrap();
                 let _ = w.eval(&zoom_css_js(z));
                 sys::place_lights(&w);
@@ -704,10 +715,44 @@ pub fn show_main(app: &tauri::AppHandle) {
     thread::spawn(move || wake(app));
 }
 
+/// «Abrir en el navegador», en el icono junto al reloj: la salida si la ventana se
+/// queda en blanco, porque ⚙️ «Abrir Nexus en» está dentro de la página que no se ve.
+fn use_browser(app: tauri::AppHandle) {
+    log("se pasa al navegador");
+    if own_r() {
+        sys::open_url(nexus_url().as_str());
+        return;
+    }
+    if let Err(e) = fs::write(prefs_dir().join(".open_in"), "browser\n") {
+        log(&format!("no se pudo guardar el ajuste: {e}"));
+    }
+    // Con Nexus apagado lo arranca el lanzador, que al leer el ajuste abre el navegador.
+    let started = !nexus_alive()
+        && app_dir().is_some_and(|d| sys::start_launcher(&d.join(sys::LAUNCHER), &d).is_ok());
+    if !started {
+        sys::open_url(nexus_url().as_str());
+    }
+    app.exit(0);
+}
+
 /// Si la ventana lleva oculta más del límite, la app sale sola (y Exit apaga R).
+/// También si desinstalan Nexus: el desinstalador de antes de la 1.14 no la conoce.
 fn idle_watch(app: tauri::AppHandle) {
+    let (mut had, mut gone) = (false, 0);
     loop {
         thread::sleep(Duration::from_secs(15));
+        if !own_r() {
+            let here = app_dir().is_some();
+            had |= here;
+            // Un minuto seguido: al actualizar los ficheros faltan unos segundos.
+            gone = if had && !here { gone + 1 } else { 0 };
+            if gone >= 4 && !sys::launcher_running() {
+                log("la carpeta de Nexus ya no está: se cierra");
+                let _ = sys::set_login(false);
+                app.exit(0);
+                return;
+            }
+        }
         let since = *app.state::<HiddenSince>().0.lock().unwrap();
         if let Some(t) = since {
             let limit = idle_limit();
@@ -723,7 +768,8 @@ fn idle_watch(app: tauri::AppHandle) {
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
     let mut m = MenuBuilder::new(app)
-        .item(&MenuItemBuilder::with_id("tray_open", tr("Open Nexus SR", "Abrir Nexus SR")).build(app)?);
+        .item(&MenuItemBuilder::with_id("tray_open", tr("Open Nexus SR", "Abrir Nexus SR")).build(app)?)
+        .item(&MenuItemBuilder::with_id("tray_browser", tr("Open in the browser", "Abrir en el navegador")).build(app)?);
     if cfg!(windows) {        // en macOS está en el menú de la aplicación
         let login = CheckMenuItemBuilder::with_id("login", tr("Open at Login", "Abrir al iniciar sesión"))
             .checked(sys::login_enabled()).build(app)?;
@@ -763,7 +809,7 @@ fn main() {
         .manage(RServer(Mutex::new(None)))
         .manage(Downloads(Mutex::new(Vec::new())))
         .manage(Zoom(Mutex::new(1.0)))
-        .invoke_handler(tauri::generate_handler![nx_zoom])
+        .invoke_handler(tauri::generate_handler![nx_zoom, nx_ready])
         .manage(HiddenSince(Mutex::new(None)))
         .manage(WinRect(Mutex::new(None)))
         .manage(Splash(Mutex::new(None)))
@@ -772,6 +818,10 @@ fn main() {
             "zoom_out" => step_zoom(app, -1),
             "zoom_reset" => step_zoom(app, 0),
             "tray_open" => show_main(app),
+            "tray_browser" => {
+                let app = app.clone();
+                thread::spawn(move || use_browser(app));
+            }
             "tray_quit" => app.exit(0),
             "login" => toggle_login(app),
             "reload" => {

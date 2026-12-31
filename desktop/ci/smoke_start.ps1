@@ -52,9 +52,19 @@ function Starts { if (Test-Path "$DIR\r_starts.txt") { @(Get-Content "$DIR\r_sta
 # Un lanzador puede estar escribiendo en el registro justo ahora: se reintenta.
 function Lines($f) {
   for ($i = 0; $i -lt 40 -and (Test-Path $f); $i++) {
-    try { return @(Get-Content $f -ErrorAction Stop) } catch { Start-Sleep -Milliseconds 50 }
+    try { return @(Get-Content $f -ErrorAction Stop) } catch { $script:LastRead = $_.Exception.Message; Start-Sleep -Milliseconds 50 }
   }
   return @()
+}
+# Si un registro no se deja leer: que se vea por que, y quien sigue en marcha.
+function Show-State($files) {
+  foreach ($f in $files) {
+    $i = Get-Item $f -ErrorAction SilentlyContinue
+    if ($i) { Write-Host "    $($i.Name): $($i.Length) bytes, $($i.LastWriteTime.ToString('HH:mm:ss'))" } else { Write-Host "    ${f}: does not exist" }
+  }
+  Write-Host "    last read error: $($script:LastRead)"
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(powershell|Rscript|Rterm|R|python|nexus-sr-window)\.exe$' } |
+    ForEach-Object { Write-Host "    $($_.ProcessId) (from $($_.ParentProcessId)) $($_.CreationDate.ToString('HH:mm:ss')) $($_.CommandLine)" }
 }
 function In-Log($t) { @(Lines $LOG | Where-Object { "$_".Contains($t) }).Count }
 function Up {
@@ -93,11 +103,15 @@ try {
   Wait-For "a click with Nexus open shows the same window" 30 { (In-Log $shown) -eq 2 }
   Check "a second click starts nothing" 1
 
-  Stop-All
-  Remove-Item -Recurse -Force $HOME_WIN
-  1..3 | ForEach-Object { $null = Click }
-  Wait-For "three clicks at once with Nexus off" 90 { (Up) -and (In-Log $shown) -ge 3 }
-  Check "three clicks at once: one R, one window" 2
+  # Varias veces: lo que depende de quien llega antes no falla siempre.
+  foreach ($round in 1..3) {
+    Stop-All
+    Remove-Item -Recurse -Force $HOME_WIN
+    $n = In-Log $shown
+    1..3 | ForEach-Object { $null = Click }
+    Wait-For "three clicks at once with Nexus off, round $round" 90 { (Up) -and (In-Log $shown) -gt $n }
+    Check "three clicks at once: one R, one window" (1 + $round)
+  }
 
   # Lo que hace Apply_update_win.ps1: cerrar R, arrancar el nuevo y ensenarlo.
   $old = (Windows)[0].Id
@@ -109,7 +123,7 @@ try {
   $n = In-Log $shown
   $env:NEXUS_AFTER_UPDATE = "1"; $null = Click; Remove-Item Env:NEXUS_AFTER_UPDATE
   Wait-For "update: the new window shows it" 60 { (In-Log $shown) -gt $n }
-  Check "update: one R, one window" 3
+  Check "update: one R, one window" 5
   if ((Windows)[0].Id -eq $old -or (Get-Content "$HOME_WIN\VERSION") -ne "1.0.1") { throw "FAILED: update: the old window is still there" }
 
   Stop-All
@@ -117,9 +131,10 @@ try {
   # Sin argumentos, como desde un icono anclado: la carpeta ya la conoce.
   Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN
   Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
-  Check "opened from the window: one R, one window" 4
+  Check "opened from the window: one R, one window" 6
   if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the packages were installed again" }
 } finally {
+  Write-Host "---- state"; Show-State @($LOG)
   Write-Host "---- launcher log"; Lines $LOG | ForEach-Object { Write-Host "    $_" }
   Write-Host "---- window log"; $wl = Join-Path (Split-Path $LOG) "NexusSR_window.log"; Lines $wl | ForEach-Object { Write-Host "    $_" }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_R_std*.log") -ErrorAction SilentlyContinue |

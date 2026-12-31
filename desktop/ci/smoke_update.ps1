@@ -1,8 +1,9 @@
 # smoke_update.ps1 - el actualizador de Windows de verdad (Apply_update_win.ps1).
 #
 # Parte de la version PUBLICADA (la carpeta que tienen los alumnos, con su propio
-# lanzador) y la actualiza como lo hace la app: el R viejo lanza el actualizador y
-# se cierra. Solo es de mentira run_app.R, que sirve una pagina en vez de Nexus.
+# lanzador) y la actualiza como lo hace la app: el R viejo lanza el actualizador con
+# su nexus_update_launch_applier() y se cierra. Solo es de mentira run_app.R, que
+# sirve una pagina en vez de Nexus.
 #   1. desde la publicada, que no tiene ventana: acaba en la ventana nueva;
 #   2. con la ventana abierta y sin processx (el actualizador sale solo del job de R);
 #   3. algo retiene el .exe de la ventana (un antivirus): la actualizacion sigue;
@@ -37,33 +38,18 @@ Sys.sleep(4)
 # En el job de R, como cualquier programa suyo: muere cuando R se cierra.
 system2("python", c("-m", "http.server", Sys.getenv("SHINY_PORT", "7878"), "--bind", "127.0.0.1",
                     "--directory", shQuote(site)), stdout = FALSE, stderr = FALSE, wait = FALSE)
-go <- file.path(data, "go.txt"); upd <- file.path(data, "updates"); started <- file.path(upd, "applier_started.txt")
-win <- function(x) gsub("/", "\\\\", x)
+go <- file.path(data, "go.txt")
 repeat {
   beat(file.path(data, "runtime", "heartbeat.txt")); beat(file.path(site, "nexus-live", "heartbeat.txt"))
-  if (file.exists(go)) {                       # lo que hace nexus_update_launch_applier()
-    Sys.sleep(0.3); g <- readLines(go); unlink(c(go, started, file.path(upd, "applier_cancel.txt")))
-    staged <- file.path(upd, g[2]); run <- file.path(upd, "applier")
-    dir.create(run, showWarnings = FALSE)
-    script <- file.path(run, "Apply_update_win.ps1")
-    stopifnot(file.copy(file.path(staged, "Apply_update_win.ps1"), script, overwrite = TRUE))
-    app <- normalizePath(getwd(), winslash = "/")
-    base <- c("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File")
-    if (g[1] == "processx") {
-      p <- processx::process$new("powershell.exe", c(base, win(script), "-Detached",
-        "-ParentPid", Sys.getpid(), "-AppDir", win(app), "-StagedDir", win(staged),
-        "-Version", g[2], "-DataDir", win(data), "-Port", "7878"),
-        cleanup = FALSE, windows_hide_window = TRUE,
-        stdout = file.path(upd, "applier_out.txt"), stderr = "2>&1")
-    } else {
-      q <- function(x) shQuote(x, type = "cmd")
-      system2("powershell.exe", c(base, q(win(script)), "-ParentPid", q(Sys.getpid()), "-AppDir", q(win(app)),
-        "-StagedDir", q(win(staged)), "-Version", q(g[2]), "-DataDir", q(win(data)), "-Port", q("7878")),
-        wait = FALSE, invisible = TRUE)
-    }
-    for (i in 1:120) { if (file.exists(started)) break; Sys.sleep(0.25) }
-    if (!file.exists(started)) stop("the applier did not start")
-    Sys.sleep(1.5); quit(save = "no", status = 0, runLast = FALSE)
+  if (file.exists(go)) {
+    # El codigo de verdad: el de la version instalada, que es quien lanza la nueva.
+    Sys.sleep(0.3); g <- readLines(go); unlink(go)
+    `%||%` <- function(a, b) if (is.null(a)) b else a
+    if (g[1] == "system2") requireNamespace <- function(...) FALSE
+    source("R/utils_updater.R", encoding = "UTF-8")
+    ok <- nexus_update_launch_applier(file.path(data, "updates", g[2], "app"), getwd(), g[2], data, port = 7878L)
+    writeLines(c(isTRUE(ok), attr(ok, "error")), file.path(data, "launched.txt"))
+    if (isTRUE(ok)) { Sys.sleep(1.5); quit(save = "no", status = 0, runLast = FALSE) }
   }
   Sys.sleep(0.5)
 }
@@ -88,9 +74,19 @@ Set-Content "$APP\install_core_packages.R" "cat('fake install\n')"
 
 function Lines($f) {
   for ($i = 0; $i -lt 40 -and (Test-Path $f); $i++) {
-    try { return @(Get-Content $f -ErrorAction Stop) } catch { Start-Sleep -Milliseconds 50 }
+    try { return @(Get-Content $f -ErrorAction Stop) } catch { $script:LastRead = $_.Exception.Message; Start-Sleep -Milliseconds 50 }
   }
   return @()
+}
+# Si un registro no se deja leer: que se vea por que, y quien sigue en marcha.
+function Show-State($files) {
+  foreach ($f in $files) {
+    $i = Get-Item $f -ErrorAction SilentlyContinue
+    if ($i) { Write-Host "    $($i.Name): $($i.Length) bytes, $($i.LastWriteTime.ToString('HH:mm:ss'))" } else { Write-Host "    ${f}: does not exist" }
+  }
+  Write-Host "    last read error: $($script:LastRead)"
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(powershell|Rscript|Rterm|R|python|nexus-sr-window)\.exe$' } |
+    ForEach-Object { Write-Host "    $($_.ProcessId) (from $($_.ParentProcessId)) $($_.CreationDate.ToString('HH:mm:ss')) $($_.CommandLine)" }
 }
 function In-Log($t) { @(Lines $LOG | Where-Object { "$_".Contains($t) }).Count }
 function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
@@ -110,7 +106,8 @@ function Wait-For($what, $sec, [scriptblock]$ok) {
 }
 function Must($what, $cond) { if (-not $cond) { throw "FAILED: $what" }; Write-Host "OK: $what" }
 function Stage($ver, $winver) {
-  $d = Join-Path $UPD $ver
+  $d = Join-Path $UPD "$ver\app"
+  New-Item -ItemType Directory -Force -Path (Split-Path $d) | Out-Null
   Copy-Item -Recurse $Published $d
   Copy-Item (Resolve-Path $Launcher) "$d\Start_NexusSR_win.ps1" -Force
   Copy-Item (Resolve-Path $Applier) "$d\Apply_update_win.ps1" -Force
@@ -160,7 +157,7 @@ try {
   Must "it is not the old window" ((Windows)[0].Id -ne $old)
 
   Write-Host "== 3. something holds back the window's .exe"
-  $d = Stage "9.3.0" "1.0.1"
+  $d = Stage "9.3.0" "1.0.2"
   $lock = [IO.File]::Open("$d\window\nexus-sr-window.exe", "Open", "ReadWrite", "None")
   # Que robocopy lo necesite: con otra fecha ya no es "el mismo fichero".
   (Get-Item "$APP\window\nexus-sr-window.exe").LastWriteTime = (Get-Date).AddDays(-9)
@@ -168,17 +165,20 @@ try {
   Wait-For "updated all the same, and shown" 120 { (Result).ok -eq $true -and (Shown) }
   $lock.Close()
   Must "the log says the window was not copied" (@(Lines "$UPD\apply.log" | Where-Object { $_ -like "*window could not be copied*" }).Count -gt 0)
-  Settled "9.3.0" "1.0.1" 1
+  Settled "9.3.0" "1.0.1" 1      # la de antes, y sin pasar por la nueva
+  Must "the app folder does not claim to bring the new window" (-not (Test-Path "$APP\window\VERSION"))
 
   Write-Host "== 4. the new version does not start"
   $d = Stage "9.4.0" "1.0.2"; Set-Content "$d\broken.txt" "x"
   Update "processx" "9.4.0"
   Wait-For "it says it failed, and 9.3.0 is back" 150 { (Result).ok -eq $false -and (Serving) -eq "9.3.0" }
   Settled "9.3.0" "1.0.1" 2
-  Must "nothing of the failed one is left in the app" (-not (Test-Path "$APP\broken.txt") -and (Lines "$APP\VERSION")[0] -eq "9.3.0" -and (Lines "$APP\window\VERSION")[0] -eq "1.0.1")
+  Must "nothing of the failed one is left in the app" (-not (Test-Path "$APP\broken.txt") -and (Lines "$APP\VERSION")[0] -eq "9.3.0")
 } finally {
+  Write-Host "---- state"; Show-State @($LOG, "$UPD\apply.log", "$UPD\applier_out.log", "$UPD\applier_started.txt")
+  Write-Host "---- launched"; Lines "$DATA\launched.txt" | ForEach-Object { Write-Host "    $_" }
   Write-Host "---- apply.log"; Lines "$UPD\apply.log" | ForEach-Object { Write-Host "    $_" }
-  Write-Host "---- applier output"; Lines "$UPD\applier_out.txt" | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- applier output"; Lines "$UPD\applier_out.log" | ForEach-Object { Write-Host "    $_" }
   Write-Host "---- R starts"; Lines "$DATA\r_starts.txt" | ForEach-Object { Write-Host "    $_" }
   Write-Host "---- launcher log"; Lines $LOG | ForEach-Object { Write-Host "    $_" }
   Windows | ForEach-Object { $_.Kill() }

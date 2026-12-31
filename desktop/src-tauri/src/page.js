@@ -7,6 +7,14 @@
     var I = window.__TAURI_INTERNALS__;
     return (I && I.invoke) ? I.invoke(cmd, args || {}) : Promise.reject('no ipc');
   };
+  // «Se ve Nexus»: lo dice la propia página. Una página de error, o una ventana que
+  // se ha quedado muerta, no puede decirlo, y entonces el lanzador abre el navegador.
+  window.__nexusHere = function () {
+    if (window !== window.top || location.hostname !== '127.0.0.1') return;
+    window.__nexusInvoke('nx_ready').catch(function () {});
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', window.__nexusHere);
+  else window.__nexusHere();
   document.addEventListener('click', function (ev) {
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
     if (!a) return;

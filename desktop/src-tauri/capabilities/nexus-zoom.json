@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "nexus-zoom",
-  "description": "La página de Nexus (127.0.0.1) puede cambiar el zoom de la ventana, y nada más.",
+  "description": "La página de Nexus (127.0.0.1) puede cambiar el zoom de la ventana y decir que se ve, y nada más.",
   "windows": [
     "main"
   ],
@@ -11,6 +11,7 @@
     ]
   },
   "permissions": [
-    "allow-nx-zoom"
+    "allow-nx-zoom",
+    "allow-nx-ready"
   ]
 }

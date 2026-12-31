@@ -89,10 +89,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # El actualizador de verdad, desde la versión publicada y con Microsoft Defender
-  # encendido (lo que deje encender el Windows de GitHub).
+  # El actualizador de verdad, desde la versión publicada: con el Windows de GitHub
+  # como viene y con Microsoft Defender encendido (lo que deje encender).
   updater:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        defender: [as-is, 'on']
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -104,6 +108,7 @@ jobs:
           path: exe
 
       - name: Microsoft Defender
+        if: matrix.defender == 'on'
         shell: powershell
         timeout-minutes: 8
         run: .\desktop\ci\defender.ps1 -Files exe\nexus-sr-window.exe, launcher\Start_NexusSR_win.ps1, launcher\Apply_update_win.ps1
@@ -131,7 +136,7 @@ jobs:
         run: .\desktop\ci\smoke_update.ps1 -Published (Resolve-Path published).Path -Launcher launcher\Start_NexusSR_win.ps1 -Applier launcher\Apply_update_win.ps1 -Exe exe\nexus-sr-window.exe -Lib (Resolve-Path rlib).Path
 
       - name: Microsoft Defender, after
-        if: always()
+        if: always() && matrix.defender == 'on'
         shell: powershell
         timeout-minutes: 5
         run: .\desktop\ci\defender.ps1 -After -Files exe\nexus-sr-window.exe

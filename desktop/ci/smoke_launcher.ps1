@@ -65,11 +65,17 @@ try {
 
   Set-Content "$env:NEXUS_DATA_DIR\.open_in" "browser"
   Open-Nexus; Expect "the setting closes the window and opens the browser" 0 1
+  $script:ClosedWindow = $false; $script:AfterUpdate = $true
+  Open-Nexus; Expect "after an update asked from a browser tab, no second tab" 0 0
+  $script:AfterUpdate = $false
   Remove-Item "$env:NEXUS_DATA_DIR\.open_in"
 
   # Nexus deja de responder: la ventana no puede ensenarlo. Con el "ventana que no
   # llega" y con el "exe que Windows no deja abrir".
   $srv.Kill(); $null = $srv.WaitForExit(5000); $WIN_WAIT_SEC = 6
+  $script:ClosedWindow = $false; $script:AfterUpdate = $true
+  Open-Nexus; Expect "the same when the new window does not show it" 0 0
+  $script:AfterUpdate = $false; Remove-Item $WIN_FAILED
   Open-Nexus; Expect "a window that shows nothing gives way to the browser" 0 1
   Set-Content "$DIR\window\nexus-sr-window.exe" "not a program"
   Copy-Item "$DIR\window\nexus-sr-window.exe" $WIN_EXE -Force

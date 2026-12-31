@@ -129,7 +129,11 @@ function Mirror($from, $to) {
   $ok = ($LASTEXITCODE -lt 8)   # robocopy: 0-7 success, 8+ failure
   if (Test-Path $fw) {
     & robocopy.exe $fw $tw /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
-    if ($LASTEXITCODE -ge 8) { Log "Nexus's window could not be copied to $tw (code $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ge 8) {
+      Log "Nexus's window could not be copied to $tw (code $LASTEXITCODE)."
+      # The number without its .exe would pass the old window off as the new one.
+      try { Remove-Item -Force -Path (Join-Path $tw "VERSION") -ErrorAction Stop } catch {}
+    }
   }
   return $ok
 }
