@@ -1,0 +1,187 @@
+# smoke_update.ps1 - el actualizador de Windows de verdad (Apply_update_win.ps1).
+#
+# Parte de la version PUBLICADA (la carpeta que tienen los alumnos, con su propio
+# lanzador) y la actualiza como lo hace la app: el R viejo lanza el actualizador y
+# se cierra. Solo es de mentira run_app.R, que sirve una pagina en vez de Nexus.
+#   1. desde la publicada, que no tiene ventana: acaba en la ventana nueva;
+#   2. con la ventana abierta y sin processx (el actualizador sale solo del job de R);
+#   3. algo retiene el .exe de la ventana (un antivirus): la actualizacion sigue;
+#   4. la version nueva no arranca: vuelve la anterior.
+# Nunca queda un aviso de error en pantalla. ASCII puro, como el lanzador.
+param(
+  [Parameter(Mandatory = $true)][string]$Published,   # carpeta de la version publicada
+  [Parameter(Mandatory = $true)][string]$Launcher,
+  [Parameter(Mandatory = $true)][string]$Applier,
+  [Parameter(Mandatory = $true)][string]$Exe,
+  [Parameter(Mandatory = $true)][string]$Lib          # libreria de R con processx
+)
+$ErrorActionPreference = "Stop"
+
+$work = Join-Path $env:TEMP "nxupd_$(Get-Random)"
+$APP = Join-Path $work "Programs\Nexus SR"
+$DATA = Join-Path $work "Nexus data"
+$UPD = Join-Path $DATA "updates"
+New-Item -ItemType Directory -Force -Path (Split-Path $APP), $UPD, "$DATA\runtime" | Out-Null
+Copy-Item -Recurse $Published $APP
+$fake = @'
+data <- Sys.getenv("NEXUS_DATA_DIR"); ver <- readLines("VERSION")[1]
+cat(ver, "\n", file = file.path(data, "r_starts.txt"), append = TRUE)
+if (file.exists("broken.txt")) { Sys.sleep(2); stop("broken on purpose") }
+site <- file.path(tempdir(), "site")
+dir.create(file.path(site, "nexus-live"), recursive = TRUE)
+writeLines("Nexus SR", file.path(site, "nexus-alive.txt"))
+writeLines("<html><body><h1>Nexus</h1></body></html>", file.path(site, "index.html"))
+beat <- function(f) try(writeLines(c(format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"), ver), f), silent = TRUE)
+beat(file.path(site, "nexus-live", "heartbeat.txt"))
+Sys.sleep(4)
+# En el job de R, como cualquier programa suyo: muere cuando R se cierra.
+system2("python", c("-m", "http.server", Sys.getenv("SHINY_PORT", "7878"), "--bind", "127.0.0.1",
+                    "--directory", shQuote(site)), stdout = FALSE, stderr = FALSE, wait = FALSE)
+go <- file.path(data, "go.txt"); upd <- file.path(data, "updates"); started <- file.path(upd, "applier_started.txt")
+win <- function(x) gsub("/", "\\\\", x)
+repeat {
+  beat(file.path(data, "runtime", "heartbeat.txt")); beat(file.path(site, "nexus-live", "heartbeat.txt"))
+  if (file.exists(go)) {                       # lo que hace nexus_update_launch_applier()
+    Sys.sleep(0.3); g <- readLines(go); unlink(c(go, started, file.path(upd, "applier_cancel.txt")))
+    staged <- file.path(upd, g[2]); run <- file.path(upd, "applier")
+    dir.create(run, showWarnings = FALSE)
+    script <- file.path(run, "Apply_update_win.ps1")
+    stopifnot(file.copy(file.path(staged, "Apply_update_win.ps1"), script, overwrite = TRUE))
+    app <- normalizePath(getwd(), winslash = "/")
+    base <- c("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File")
+    if (g[1] == "processx") {
+      p <- processx::process$new("powershell.exe", c(base, win(script), "-Detached",
+        "-ParentPid", Sys.getpid(), "-AppDir", win(app), "-StagedDir", win(staged),
+        "-Version", g[2], "-DataDir", win(data), "-Port", "7878"),
+        cleanup = FALSE, windows_hide_window = TRUE,
+        stdout = file.path(upd, "applier_out.txt"), stderr = "2>&1")
+    } else {
+      q <- function(x) shQuote(x, type = "cmd")
+      system2("powershell.exe", c(base, q(win(script)), "-ParentPid", q(Sys.getpid()), "-AppDir", q(win(app)),
+        "-StagedDir", q(win(staged)), "-Version", q(g[2]), "-DataDir", q(win(data)), "-Port", q("7878")),
+        wait = FALSE, invisible = TRUE)
+    }
+    for (i in 1:120) { if (file.exists(started)) break; Sys.sleep(0.25) }
+    if (!file.exists(started)) stop("the applier did not start")
+    Sys.sleep(1.5); quit(save = "no", status = 0, runLast = FALSE)
+  }
+  Sys.sleep(0.5)
+}
+'@
+Set-Content "$APP\run_app.R" $fake
+$FROM = ([string](Get-Content "$APP\VERSION" -TotalCount 1)).Trim()
+# Lo que el instalador y el alumno dejan junto a la app se queda; lo que la version
+# nueva ya no trae se va.
+New-Item -ItemType Directory -Force -Path "$APP\data", "$APP\installers" | Out-Null
+Set-Content "$APP\data\mine.txt" "mine"; Set-Content "$APP\installers\r.txt" "r"; Set-Content "$APP\unins000.dat" "u"
+Set-Content "$APP\R\gone_in_the_new_one.R" "x"
+
+foreach ($pkg in "shiny", "bslib", "DBI", "RSQLite") {
+  New-Item -ItemType Directory -Force -Path "$Lib\$pkg" | Out-Null
+  Set-Content "$Lib\$pkg\DESCRIPTION" @("Package: $pkg", "Version: 1.0")
+}
+$env:R_LIBS_USER = $Lib; $env:R_LIBS = $Lib; $env:NEXUS_DATA_DIR = $DATA
+$HOME_WIN = Join-Path $env:LOCALAPPDATA "NexusSR\window"
+$LOG = Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_students.log"
+# El instalador de paquetes, de mentira: aqui no se prueba.
+Set-Content "$APP\install_core_packages.R" "cat('fake install\n')"
+
+function Lines($f) {
+  for ($i = 0; $i -lt 40 -and (Test-Path $f); $i++) {
+    try { return @(Get-Content $f -ErrorAction Stop) } catch { Start-Sleep -Milliseconds 50 }
+  }
+  return @()
+}
+function In-Log($t) { @(Lines $LOG | Where-Object { "$_".Contains($t) }).Count }
+function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
+function Starts { @(Lines "$DATA\r_starts.txt").Count }
+function Serving {
+  try { return ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:7878/nexus-live/heartbeat.txt").Content -split "`n")[1].Trim() } catch { return "" }
+}
+function Result { try { return (Get-Content "$UPD\last_update.json" -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null } }
+function Dialogs { @(Get-Process -Name powershell, msg -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like "*Nexus*" }) }
+function Wait-For($what, $sec, [scriptblock]$ok) {
+  $t = Get-Date
+  while (((Get-Date) - $t).TotalSeconds -lt $sec) {
+    if (& $ok) { Write-Host ("OK: {0} ({1:n0} s)" -f $what, ((Get-Date) - $t).TotalSeconds); return }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "FAILED: $what (after $sec s): windows $((Windows).Count), R starts $(Starts), serving '$(Serving)', result $(Result | ConvertTo-Json -Compress)"
+}
+function Must($what, $cond) { if (-not $cond) { throw "FAILED: $what" }; Write-Host "OK: $what" }
+function Stage($ver, $winver) {
+  $d = Join-Path $UPD $ver
+  Copy-Item -Recurse $Published $d
+  Copy-Item (Resolve-Path $Launcher) "$d\Start_NexusSR_win.ps1" -Force
+  Copy-Item (Resolve-Path $Applier) "$d\Apply_update_win.ps1" -Force
+  New-Item -ItemType Directory -Force -Path "$d\window" | Out-Null
+  Copy-Item (Resolve-Path $Exe) "$d\window\nexus-sr-window.exe" -Force
+  Set-Content "$d\window\VERSION" $winver; Set-Content "$d\VERSION" $ver
+  Set-Content "$d\run_app.R" $fake; Set-Content "$d\install_core_packages.R" "cat('fake install\n')"
+  return $d
+}
+function Update($how, $ver) {
+  if (Test-Path "$UPD\last_update.json") { Remove-Item "$UPD\last_update.json" }
+  $script:shown = In-Log "Nexus SR is open in its own window"
+  $script:web = In-Log "Opening the browser"
+  $script:starts = Starts
+  Set-Content "$DATA\go.txt" @($how, $ver)
+}
+function Shown { (In-Log "Nexus SR is open in its own window") -gt $script:shown }
+function Settled($ver, $winver, $starts) {
+  Start-Sleep -Seconds 3
+  Must "$ver is what runs, once" ((Serving) -eq $ver -and (Starts) -eq ($script:starts + $starts))
+  Must "one window ($winver), no browser, no error on screen" ((Windows).Count -eq 1 -and (Lines "$HOME_WIN\VERSION")[0] -eq $winver -and
+    (In-Log "Opening the browser") -eq $script:web -and (Dialogs).Count -eq 0)
+}
+
+try {
+  Must "the published version has no window ($FROM)" (-not (Test-Path "$APP\window"))
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$APP\Start_NexusSR_win.ps1`""
+  Wait-For "$FROM starts with its own launcher" 90 { (Serving) -eq $FROM }
+  Start-Sleep -Seconds 4
+
+  Write-Host "== 1. from $FROM"
+  $null = Stage "9.1.0" "1.0.0"
+  Update "processx" "9.1.0"
+  Wait-For "updated and shown in the new window" 120 { (Result).ok -eq $true -and (Shown) }
+  Settled "9.1.0" "1.0.0" 1
+  Must "the result says from where to where" ((Result).from -eq $FROM -and (Result).to -eq "9.1.0")
+  Must "what was next to the app is still there" ((Test-Path "$APP\data\mine.txt") -and (Test-Path "$APP\installers\r.txt") -and (Test-Path "$APP\unins000.dat"))
+  Must "what the new version does not bring is gone" (-not (Test-Path "$APP\R\gone_in_the_new_one.R"))
+  Must "the previous version is kept, the prepared one is not" ((Lines "$APP.old\VERSION")[0] -eq $FROM -and -not (Test-Path "$UPD\9.1.0"))
+
+  Write-Host "== 2. with the window open, without processx"
+  $old = (Windows)[0].Id
+  $null = Stage "9.2.0" "1.0.1"
+  Update "system2" "9.2.0"
+  Wait-For "updated and shown in the new window" 120 { (Result).ok -eq $true -and (Shown) }
+  Settled "9.2.0" "1.0.1" 1
+  Must "it is not the old window" ((Windows)[0].Id -ne $old)
+
+  Write-Host "== 3. something holds back the window's .exe"
+  $d = Stage "9.3.0" "1.0.1"
+  $lock = [IO.File]::Open("$d\window\nexus-sr-window.exe", "Open", "ReadWrite", "None")
+  # Que robocopy lo necesite: con otra fecha ya no es "el mismo fichero".
+  (Get-Item "$APP\window\nexus-sr-window.exe").LastWriteTime = (Get-Date).AddDays(-9)
+  Update "processx" "9.3.0"
+  Wait-For "updated all the same, and shown" 120 { (Result).ok -eq $true -and (Shown) }
+  $lock.Close()
+  Must "the log says the window was not copied" (@(Lines "$UPD\apply.log" | Where-Object { $_ -like "*window could not be copied*" }).Count -gt 0)
+  Settled "9.3.0" "1.0.1" 1
+
+  Write-Host "== 4. the new version does not start"
+  $d = Stage "9.4.0" "1.0.2"; Set-Content "$d\broken.txt" "x"
+  Update "processx" "9.4.0"
+  Wait-For "it says it failed, and 9.3.0 is back" 150 { (Result).ok -eq $false -and (Serving) -eq "9.3.0" }
+  Settled "9.3.0" "1.0.1" 2
+  Must "nothing of the failed one is left in the app" (-not (Test-Path "$APP\broken.txt") -and (Lines "$APP\VERSION")[0] -eq "9.3.0" -and (Lines "$APP\window\VERSION")[0] -eq "1.0.1")
+} finally {
+  Write-Host "---- apply.log"; Lines "$UPD\apply.log" | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- applier output"; Lines "$UPD\applier_out.txt" | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- R starts"; Lines "$DATA\r_starts.txt" | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- launcher log"; Lines $LOG | ForEach-Object { Write-Host "    $_" }
+  Windows | ForEach-Object { $_.Kill() }
+  Get-NetTCPConnection -LocalPort 7878 -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+}

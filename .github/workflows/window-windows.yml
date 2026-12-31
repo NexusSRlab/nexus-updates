@@ -42,17 +42,35 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --release --locked
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-window-win
+          path: desktop/src-tauri/target/release/nexus-sr-window.exe
+          retention-days: 90
+
+  window:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nexus-window-win
+          path: exe
+
       - name: Smoke test
         shell: powershell        # 5.1, el que tienen los alumnos
         timeout-minutes: 8
-        run: .\desktop\ci\smoke_window.ps1 -Exe "desktop\src-tauri\target\release\nexus-sr-window.exe" -Shots shots
+        run: .\desktop\ci\smoke_window.ps1 -Exe "exe\nexus-sr-window.exe" -Shots shots
 
       # El lanzador (launcher/ es una copia del que va en el paquete): primero solo
       # la parte que enseña Nexus, y luego entero, con R.
       - name: Launcher, open-nexus block
         shell: powershell
         timeout-minutes: 6
-        run: .\desktop\ci\smoke_launcher.ps1 -Launcher "launcher\Start_NexusSR_win.ps1" -Exe "desktop\src-tauri\target\release\nexus-sr-window.exe"
+        run: .\desktop\ci\smoke_launcher.ps1 -Launcher "launcher\Start_NexusSR_win.ps1" -Exe "exe\nexus-sr-window.exe"
 
       - uses: r-lib/actions/setup-r@v2
         with:
@@ -61,7 +79,7 @@ jobs:
       - name: Launcher, whole
         shell: powershell
         timeout-minutes: 12
-        run: .\desktop\ci\smoke_start.ps1 -Launcher "launcher\Start_NexusSR_win.ps1" -Exe "desktop\src-tauri\target\release\nexus-sr-window.exe"
+        run: .\desktop\ci\smoke_start.ps1 -Launcher "launcher\Start_NexusSR_win.ps1" -Exe "exe\nexus-sr-window.exe"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,8 +89,49 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - uses: actions/upload-artifact@v4
+  # El actualizador de verdad, desde la versión publicada y con Microsoft Defender
+  # encendido (lo que deje encender el Windows de GitHub).
+  updater:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
         with:
           name: nexus-window-win
-          path: desktop/src-tauri/target/release/nexus-sr-window.exe
-          retention-days: 90
+          path: exe
+
+      - name: Microsoft Defender
+        shell: powershell
+        timeout-minutes: 8
+        run: .\desktop\ci\defender.ps1 -Files exe\nexus-sr-window.exe, launcher\Start_NexusSR_win.ps1, launcher\Apply_update_win.ps1
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+
+      - name: Published version and processx
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers @{ Authorization = "Bearer ${{ github.token }}" }
+          Write-Host "Published: $($m.tag_name)"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/${{ github.repository }}/releases/download/$($m.tag_name)/NexusSR-win.zip" -OutFile pub.zip
+          Expand-Archive pub.zip published_zip
+          Move-Item (Get-ChildItem published_zip -Directory | Select-Object -First 1).FullName published
+          New-Item -ItemType Directory rlib | Out-Null
+          Rscript -e "install.packages('processx', lib = 'rlib', repos = 'https://cloud.r-project.org', type = 'binary')"
+          if (-not (Test-Path rlib\processx)) { throw "processx is missing" }
+
+      - name: Updater
+        shell: powershell
+        timeout-minutes: 12
+        run: .\desktop\ci\smoke_update.ps1 -Published (Resolve-Path published).Path -Launcher launcher\Start_NexusSR_win.ps1 -Applier launcher\Apply_update_win.ps1 -Exe exe\nexus-sr-window.exe -Lib (Resolve-Path rlib).Path
+
+      - name: Microsoft Defender, after
+        if: always()
+        shell: powershell
+        timeout-minutes: 5
+        run: .\desktop\ci\defender.ps1 -After -Files exe\nexus-sr-window.exe
