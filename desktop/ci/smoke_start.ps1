@@ -42,7 +42,7 @@ function Click {
 }
 function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
 function Starts { if (Test-Path "$DIR\r_starts.txt") { @(Get-Content "$DIR\r_starts.txt").Count } else { 0 } }
-function In-Log($t) { @(Select-String -Path $LOG -SimpleMatch $t -ErrorAction SilentlyContinue).Count }
+function In-Log($t) { if (Test-Path $LOG) { @(Select-String -Path $LOG -SimpleMatch $t).Count } else { 0 } }
 function Up {
   try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:7878/nexus-alive.txt").StatusCode -eq 200 } catch { return $false }
 }
@@ -104,8 +104,8 @@ try {
   Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
   Check "opened from the window: one R, one window" 4
 } finally {
-  Write-Host "---- launcher log"; Get-Content $LOG -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
-  Write-Host "---- window log"; Get-Content "$HOME_WIN\window.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- launcher log"; if (Test-Path $LOG) { Get-Content $LOG | ForEach-Object { Write-Host "    $_" } }
+  Write-Host "---- window log"; if (Test-Path "$HOME_WIN\window.log") { Get-Content "$HOME_WIN\window.log" | ForEach-Object { Write-Host "    $_" } }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_R_std*.log") -ErrorAction SilentlyContinue |
     ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 15 | ForEach-Object { Write-Host "    $_" } }
   Stop-All
