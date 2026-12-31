@@ -27,11 +27,37 @@ pub fn start_launcher(script: &Path, dir: &Path) -> io::Result<Child> {
         .arg(script)
         .current_dir(dir)
         .env("NEXUS_FROM_WINDOW", "1")
+        // Si a la ventana la abrió el actualizador, esto no va con este arranque.
+        .env_remove("NEXUS_UPDATE_RELAUNCH")
+        .env_remove("NEXUS_AFTER_UPDATE")
+        .env_remove("NEXUS_NO_BROWSER")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
+}
+
+/// La carpeta de datos del alumno (la de rappdirs en R).
+pub fn data_dir() -> PathBuf {
+    env_path("HOME").join("Library/Application Support/NexusSR")
+}
+
+/// bash ejecutando uno de los dos guiones; no un `bash -c` que solo los nombra.
+const LAUNCHER_PROCESS: &str = r"^([^ ]*/)?(ba|z)?sh [^-].*(Start_NexusSR\.command|Apply_update\.sh)";
+
+/// ¿Hay otro lanzador, o el que aplica una actualización, en marcha?
+pub fn launcher_running() -> bool {
+    let mut c = Command::new("/usr/bin/pgrep");
+    if let Ok(u) = env::var("USER") {
+        c.args(["-u", &u]);
+    }
+    c.args(["-f", LAUNCHER_PROCESS])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success())
 }
 
 pub fn open_url(url: &str) {
@@ -67,6 +93,117 @@ pub fn reset_pinch(w: &tauri::WebviewWindow) {
         let view = wv.inner() as *mut objc2::runtime::AnyObject;
         if !view.is_null() {
             let _: () = objc2::msg_send![&*view, setMagnification: 1.0f64];
+        }
+    });
+}
+
+// ---- confirm(), alert(), prompt() e imprimir -----------------------------------
+// WKWebView se los pide a su «UI delegate» y el de wry no los tiene: sin esto,
+// «¿Seguro que quieres borrar?» no aparecía y el botón no hacía nada, e imprimir
+// tampoco. Se le añaden los métodos a su clase y se vuelve a asignar, porque WebKit
+// apunta qué métodos hay en ese momento.
+mod dialogs {
+    use block2::Block;
+    use objc2::{class, ffi, msg_send, rc::Retained, runtime::{AnyClass, AnyObject, Bool, Imp, Sel}, sel};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use std::mem::transmute;
+
+    type Obj = *mut AnyObject;
+    const OK: isize = 1000;          // NSAlertFirstButtonReturn
+
+    unsafe fn ask(message: Obj, cancel: bool, field: Option<&AnyObject>) -> bool {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str("Nexus SR")];
+        if !message.is_null() {
+            let _: () = msg_send![&*alert, setInformativeText: message];
+        }
+        let ok = NSString::from_str(crate::tr("OK", "Aceptar"));
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*ok];
+        if cancel {
+            let no = NSString::from_str(crate::tr("Cancel", "Cancelar"));
+            let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*no];
+        }
+        if let Some(f) = field {
+            let _: () = msg_send![&*alert, setAccessoryView: f];
+            let win: Obj = msg_send![&*alert, window];
+            let _: () = msg_send![win, setInitialFirstResponder: f];
+        }
+        let r: isize = msg_send![&*alert, runModal];
+        r == OK
+    }
+
+    unsafe extern "C-unwind" fn alert(_: Obj, _: Sel, _v: Obj, msg: Obj, _f: Obj, done: *mut Block<dyn Fn()>) {
+        ask(msg, false, None);
+        (*done).call(());
+    }
+
+    unsafe extern "C-unwind" fn confirm(_: Obj, _: Sel, _v: Obj, msg: Obj, _f: Obj, done: *mut Block<dyn Fn(Bool)>) {
+        let yes = ask(msg, true, None);
+        (*done).call((Bool::new(yes),));
+    }
+
+    unsafe extern "C-unwind" fn prompt(_: Obj, _: Sel, _v: Obj, msg: Obj, text: Obj, _f: Obj,
+                                       done: *mut Block<dyn Fn(Obj)>) {
+        let r = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 24.0));
+        let field: Obj = msg_send![class!(NSTextField), alloc];
+        let field: Obj = msg_send![field, initWithFrame: r];
+        let Some(field) = Retained::from_raw(field) else { return (*done).call((std::ptr::null_mut(),)) };
+        if !text.is_null() {
+            let _: () = msg_send![&*field, setStringValue: text];
+        }
+        let yes = ask(msg, true, Some(&field));
+        let out: Obj = if yes { msg_send![&*field, stringValue] } else { std::ptr::null_mut() };
+        (*done).call((out,));
+    }
+
+    /// `print()` de una página o de un visor (iframe): la hoja de impresión de macOS.
+    unsafe extern "C-unwind" fn print(_: Obj, _: Sel, view: Obj, frame: Obj, _size: NSSize, done: *mut Block<dyn Fn()>) {
+        let can: Bool = msg_send![view, respondsToSelector: sel!(_printOperationWithPrintInfo:forFrame:)];
+        if can.as_bool() {
+            let info: Obj = msg_send![class!(NSPrintInfo), sharedPrintInfo];
+            let op: Obj = msg_send![view, _printOperationWithPrintInfo: info, forFrame: frame];
+            let win: Obj = msg_send![view, window];
+            if !op.is_null() && !win.is_null() {
+                let _: () = msg_send![op, setShowsPrintPanel: true];
+                let _: () = msg_send![op, setShowsProgressPanel: true];
+                let nil: Obj = std::ptr::null_mut();
+                let _: () = msg_send![op, runOperationModalForWindow: win, delegate: nil,
+                                      didRunSelector: None::<Sel>, contextInfo: std::ptr::null_mut::<std::ffi::c_void>()];
+            }
+        } else {
+            crate::log("esta versión de macOS no deja imprimir desde la ventana");
+        }
+        (*done).call(());
+    }
+
+    pub unsafe fn install(view: &AnyObject) {
+        let ui: Option<Retained<AnyObject>> = msg_send![view, UIDelegate];
+        let Some(ui) = ui else { return crate::log("sin UI delegate: no habrá avisos de la página") };
+        let cls = ui.class() as *const AnyClass as *mut AnyClass;
+        let add = |s: Sel, f: Imp, types: &std::ffi::CStr| {
+            if !ffi::class_addMethod(cls, s, f, types.as_ptr()).as_bool() {
+                crate::log(&format!("no se pudo añadir {s}"));
+            }
+        };
+        add(sel!(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:),
+            transmute::<unsafe extern "C-unwind" fn(Obj, Sel, Obj, Obj, Obj, *mut Block<dyn Fn()>), Imp>(alert), c"v@:@@@@?");
+        add(sel!(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:),
+            transmute::<unsafe extern "C-unwind" fn(Obj, Sel, Obj, Obj, Obj, *mut Block<dyn Fn(Bool)>), Imp>(confirm), c"v@:@@@@?");
+        add(sel!(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:),
+            transmute::<unsafe extern "C-unwind" fn(Obj, Sel, Obj, Obj, Obj, Obj, *mut Block<dyn Fn(Obj)>), Imp>(prompt), c"v@:@@@@@?");
+        add(sel!(_webView:printFrame:pdfFirstPageSize:completionHandler:),
+            transmute::<unsafe extern "C-unwind" fn(Obj, Sel, Obj, Obj, NSSize, *mut Block<dyn Fn()>), Imp>(print),
+            c"v@:@@{CGSize=dd}@?");
+        let _: () = msg_send![view, setUIDelegate: None::<&AnyObject>];
+        let _: () = msg_send![view, setUIDelegate: &*ui];
+    }
+}
+
+pub fn page_dialogs(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|wv| unsafe {
+        let view = wv.inner() as *mut objc2::runtime::AnyObject;
+        if !view.is_null() {
+            dialogs::install(&*view);
         }
     });
 }
@@ -119,12 +256,12 @@ pub fn place_lights(w: &tauri::WebviewWindow) {
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-    let login = CheckMenuItemBuilder::with_id("login", "Open at Login")
+    let login = CheckMenuItemBuilder::with_id("login", tr("Open at Login", "Abrir al iniciar sesión"))
         .checked(login_enabled())
         .build(app)?;
     app.manage(LoginItem(login.clone()));
     let app_menu = SubmenuBuilder::new(app, "Nexus SR")
-        .item(&PredefinedMenuItem::about(app, Some("About Nexus SR"), None)?)
+        .item(&PredefinedMenuItem::about(app, Some(tr("About Nexus SR", "Acerca de Nexus SR")), None)?)
         .separator()
         .item(&login)
         .separator()
@@ -132,10 +269,10 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .item(&PredefinedMenuItem::hide_others(app, None)?)
         .item(&PredefinedMenuItem::show_all(app, None)?)
         .separator()
-        .item(&PredefinedMenuItem::quit(app, Some("Quit Nexus SR"))?)
+        .item(&PredefinedMenuItem::quit(app, Some(tr("Quit Nexus SR", "Salir de Nexus SR")))?)
         .build()?;
     // Sin el menú Edición, Cmd+C / Cmd+V no funcionan dentro de la ventana.
-    let edit = SubmenuBuilder::new(app, "Edit")
+    let edit = SubmenuBuilder::new(app, tr("Edit", "Edición"))
         .undo()
         .redo()
         .separator()
@@ -144,16 +281,16 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .paste()
         .select_all()
         .build()?;
-    let view = SubmenuBuilder::new(app, "View")
-        .item(&MenuItemBuilder::with_id("zoom_in", "Zoom In").accelerator("CmdOrCtrl+=").build(app)?)
-        .item(&MenuItemBuilder::with_id("zoom_out", "Zoom Out").accelerator("CmdOrCtrl+-").build(app)?)
-        .item(&MenuItemBuilder::with_id("zoom_reset", "Actual Size").accelerator("CmdOrCtrl+0").build(app)?)
+    let view = SubmenuBuilder::new(app, tr("View", "Visualización"))
+        .item(&MenuItemBuilder::with_id("zoom_in", tr("Zoom In", "Acercar")).accelerator("CmdOrCtrl+=").build(app)?)
+        .item(&MenuItemBuilder::with_id("zoom_out", tr("Zoom Out", "Alejar")).accelerator("CmdOrCtrl+-").build(app)?)
+        .item(&MenuItemBuilder::with_id("zoom_reset", tr("Actual Size", "Tamaño real")).accelerator("CmdOrCtrl+0").build(app)?)
         .separator()
-        .item(&MenuItemBuilder::with_id("reload", "Reload").accelerator("CmdOrCtrl+R").build(app)?)
+        .item(&MenuItemBuilder::with_id("reload", tr("Reload", "Recargar")).accelerator("CmdOrCtrl+R").build(app)?)
         .separator()
-        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .item(&PredefinedMenuItem::fullscreen(app, Some(tr("Enter Full Screen", "Pantalla completa")))?)
         .build()?;
-    let window = SubmenuBuilder::new(app, "Window")
+    let window = SubmenuBuilder::new(app, tr("Window", "Ventana"))
         .minimize()
         .maximize()
         .separator()

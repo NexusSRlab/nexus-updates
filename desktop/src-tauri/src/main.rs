@@ -122,8 +122,16 @@ pub fn log(msg: &str) {
     }
 }
 
-/// La carpeta de Nexus. La dice el lanzador y se recuerda, porque en Windows cada
-/// alumno la tiene donde la puso.
+/// Recuerda la carpeta de Nexus que dice el lanzador (en Windows cada alumno la
+/// tiene donde la puso). Manda siempre la última: con dos copias, la que se abrió.
+pub fn remember_app_dir(args: &[String]) {
+    let Some(i) = args.iter().position(|a| a == "--app-dir") else { return };
+    let Some(d) = args.get(i + 1).map(PathBuf::from) else { return };
+    if d.join(sys::LAUNCHER).is_file() {
+        let _ = fs::write(window_home().join("app_dir.txt"), d.to_string_lossy().as_bytes());
+    }
+}
+
 fn app_dir() -> Option<PathBuf> {
     if own_r() {
         // NEXUS_SHELL_REPO se da al compilar la carcasa de desarrollo; el binario
@@ -132,13 +140,8 @@ fn app_dir() -> Option<PathBuf> {
             .or_else(|| option_env!("NEXUS_SHELL_REPO").map(PathBuf::from))?;
         return cand.canonicalize().ok().filter(|d| d.join("run_app.R").is_file());
     }
-    let memo = window_home().join("app_dir.txt");
     let ok = |d: &PathBuf| d.join(sys::LAUNCHER).is_file();
-    if let Some(d) = arg("--app-dir").map(PathBuf::from).filter(ok) {
-        let _ = fs::write(&memo, d.to_string_lossy().as_bytes());
-        return Some(d);
-    }
-    fs::read_to_string(&memo).ok().map(|t| PathBuf::from(t.trim())).filter(ok)
+    fs::read_to_string(window_home().join("app_dir.txt")).ok().map(|t| PathBuf::from(t.trim())).filter(ok)
         .or_else(|| Some(sys::default_app_dir()).filter(ok))
 }
 
@@ -159,6 +162,19 @@ pub fn nexus_alive() -> bool {
     body.contains("Nexus SR")
 }
 
+/// El idioma elegido en Nexus (.lang_pref, en la carpeta de datos).
+fn spanish() -> bool {
+    let d = match env::var_os("NEXUS_DATA_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => sys::data_dir(),
+    };
+    fs::read_to_string(d.join(".lang_pref")).is_ok_and(|l| l.trim().starts_with("es"))
+}
+
+pub fn tr(en: &'static str, es: &'static str) -> &'static str {
+    if spanish() { es } else { en }
+}
+
 fn js_string(s: &str) -> String {
     let esc = s
         .replace('\\', "\\\\")
@@ -170,8 +186,6 @@ fn js_string(s: &str) -> String {
 
 fn fail(app: &tauri::AppHandle, text: &str) {
     log(text);
-    // Si falla al instante (sin R), la pantalla de arranque puede no haber cargado aún.
-    thread::sleep(Duration::from_millis(800));
     if let Some(w) = app.get_webview_window("main") {
         let full = format!("{text}\n\nLog: {}", log_path().display());
         let _ = w.eval(&format!("window.nexusFailed({})", js_string(&full)));
@@ -180,19 +194,52 @@ fn fail(app: &tauri::AppHandle, text: &str) {
 
 // ---- Arranque ------------------------------------------------------------------
 
+fn nexus_url() -> Url {
+    Url::parse(&format!("http://127.0.0.1:{}/", port())).expect("dirección local")
+}
+
 fn show_nexus(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         // Reemplaza la pantalla de arranque en el historial en vez de apilarse
         // encima (F-0163): si quedaba debajo, un «atrás» volvía a ella y cortaba
         // la sesión.
-        let url = format!("http://127.0.0.1:{}/", port());
-        let _ = w.eval(&format!("location.replace({})", js_string(&url)));
+        let _ = w.eval(&format!("location.replace({})", js_string(nexus_url().as_str())));
     }
 }
 
 /// Le dice al lanzador que la ventana está mostrando Nexus.
 fn mark_ready() {
     let _ = fs::write(window_home().join("ready.txt"), env!("CARGO_PKG_VERSION"));
+}
+
+/// La última carga de Nexus acabó bien. WebView2 da por «terminada» también su
+/// página de error, y al volver a la ventana hay que saber si es esa.
+static PAGE_OK: AtomicBool = AtomicBool::new(true);
+
+fn is_splash(url: &Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
+/// Todo arranque empieza al terminar de cargar la pantalla de arranque: antes, en
+/// Windows, el salto a Nexus se podía perder. Así también «Try again», Cmd+R y F5
+/// reintentan solos.
+fn page_loaded(app: &tauri::AppHandle, url: &Url) {
+    let app = app.clone();
+    if is_splash(url) {
+        app.state::<Splash>().0.lock().unwrap().replace(url.clone());
+        thread::spawn(move || boot(app));
+    } else if url.host_str() == Some("127.0.0.1") {
+        thread::spawn(|| {
+            let ok = (0..3).any(|i| {
+                thread::sleep(Duration::from_secs(i));
+                nexus_alive()
+            });
+            PAGE_OK.store(ok, Ordering::SeqCst);
+            if ok {
+                mark_ready();
+            }
+        });
+    }
 }
 
 fn boot(app: tauri::AppHandle) {
@@ -208,7 +255,6 @@ fn boot(app: tauri::AppHandle) {
 }
 
 fn boot_once(app: &tauri::AppHandle) -> Result<(), String> {
-    let dir = app_dir();          // también cuando ya hay Nexus: así se recuerda
     if nexus_alive() {
         log(&format!("Nexus SR responde en el puerto {}", port()));
         return Ok(());
@@ -222,7 +268,16 @@ fn boot_once(app: &tauri::AppHandle) -> Result<(), String> {
             }
         }
     }
-    let dir = dir.ok_or("Could not find the Nexus SR folder. Open Nexus SR once from its usual icon.")?;
+    // Otro lanzador (o una actualización) ya está en ello: dos a la vez serían dos R
+    // sobre la misma base de datos, o dos instalaciones de paquetes pisándose.
+    if !own_r() && sys::launcher_running() {
+        log("ya hay un lanzador o una actualización en marcha: se espera");
+        if wait_launcher(app) {
+            return Ok(());
+        }
+    }
+    let dir = app_dir().ok_or(tr("Could not find the Nexus SR folder. Open Nexus SR once from its usual icon.",
+                                 "No se encuentra la carpeta de Nexus SR. Ábrelo una vez desde su icono de siempre."))?;
     let (mut child, limit) = start_server(app, &dir)?;
     let t0 = Instant::now();
     let mut ended: Option<(Instant, String)> = None;
@@ -239,20 +294,52 @@ fn boot_once(app: &tauri::AppHandle) -> Result<(), String> {
                 Some(c) => c.try_wait().ok().flatten(),
                 None => app.state::<RServer>().0.lock().unwrap().as_mut().and_then(|c| c.try_wait().ok().flatten()),
             };
+            // Acabar bien sin Nexus en marcha = otro lanzador lo está cargando.
+            if child.is_some() && status.is_some_and(|st| st.success()) && wait_launcher(app) {
+                return Ok(());
+            }
             ended = status.map(|st| (Instant::now(), st.to_string()));
         }
         if let Some((when, st)) = &ended {
             if when.elapsed() > Duration::from_secs(10) {
-                return Err(format!("Nexus SR closed before it was ready ({st})."));
+                return Err(format!("{} ({st}).", tr("Nexus SR closed before it was ready",
+                                                    "Nexus SR se cerró antes de estar listo")));
             }
         }
         if t0.elapsed() > limit {
-            return Err("Nexus SR took too long to start.".into());
+            return Err(tr("Nexus SR took too long to start.", "Nexus SR ha tardado demasiado en arrancar.").into());
         }
-        if child.is_some() && t0.elapsed() > Duration::from_secs(90) {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.eval("window.nexusSlow && window.nexusSlow()");
+        if child.is_some() {
+            say_slow(app, t0);
+        }
+    }
+}
+
+/// Espera mientras haya un lanzador o una actualización en marcha, y 10 s más.
+/// Dice si Nexus ha acabado respondiendo.
+fn wait_launcher(app: &tauri::AppHandle) -> bool {
+    let t0 = Instant::now();
+    let (mut seen, mut asked) = (t0, t0);
+    while seen.elapsed() < Duration::from_secs(10) && t0.elapsed() < LAUNCHER_TIMEOUT {
+        thread::sleep(Duration::from_millis(400));
+        if nexus_alive() {
+            return true;
+        }
+        if asked.elapsed() > Duration::from_secs(4) {
+            if sys::launcher_running() {
+                seen = Instant::now();
             }
+            asked = Instant::now();
+        }
+        say_slow(app, t0);
+    }
+    false
+}
+
+fn say_slow(app: &tauri::AppHandle, since: Instant) {
+    if since.elapsed() > Duration::from_secs(90) {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.eval("window.nexusSlow && window.nexusSlow()");
         }
     }
 }
@@ -271,7 +358,7 @@ fn start_server(app: &tauri::AppHandle, dir: &Path) -> Result<(Option<Child>, Du
     log(&format!("Nexus apagado: se llama al lanzador de {}", dir.display()));
     sys::start_launcher(&dir.join(sys::LAUNCHER), dir)
         .map(|c| (Some(c), LAUNCHER_TIMEOUT))
-        .map_err(|e| format!("Could not start Nexus SR: {e}"))
+        .map_err(|e| format!("{}: {e}", tr("Could not start Nexus SR", "No se pudo arrancar Nexus SR")))
 }
 
 /// Al volver a la ventana: si Nexus se apagó mientras estaba oculta, se arranca de
@@ -287,13 +374,16 @@ fn wake(app: tauri::AppHandle) {
         return;
     }
     let Some(w) = app.get_webview_window("main") else { return };
-    let on_nexus = w.url().is_ok_and(|u| u.host_str() == Some("127.0.0.1"));
+    let url = w.url().ok();
+    let on_nexus = url.as_ref().is_some_and(|u| u.host_str() == Some("127.0.0.1"));
     if nexus_alive() {
-        if on_nexus {
+        if !on_nexus {
+            boot(app);
+        } else if !PAGE_OK.load(Ordering::SeqCst) || url.is_some_and(|u| u.path() != "/") {
+            let _ = w.navigate(nexus_url());
+        } else {
             let _ = w.eval(RECONNECT);
             mark_ready();
-        } else {
-            boot(app);
         }
         return;
     }
@@ -302,11 +392,25 @@ fn wake(app: tauri::AppHandle) {
     if port_open() {
         return;
     }
-    if let Some(u) = app.state::<Splash>().0.lock().unwrap().clone() {
-        let _ = w.navigate(u);
-        thread::sleep(Duration::from_millis(400));
+    // A mitad de una actualización la página dice «Updating…» y se recarga sola:
+    // ni se quita ni se llama a otro lanzador, que arrancaría la versión vieja.
+    if on_nexus && !own_r() && sys::launcher_running() {
+        if BOOTING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let ok = wait_launcher(&app);
+        BOOTING.store(false, Ordering::SeqCst);
+        if ok {
+            thread::sleep(Duration::from_secs(5));
+            let _ = w.eval(RECONNECT);
+            return;
+        }
     }
-    boot(app);
+    let splash = app.state::<Splash>().0.lock().unwrap().clone();
+    match splash {
+        Some(u) => { let _ = w.navigate(u); }       // y al cargar, arranca (page_loaded)
+        None => boot(app),
+    }
 }
 
 fn port_open() -> bool {
@@ -316,9 +420,37 @@ fn port_open() -> bool {
 // ---- Ventana: descargas, enlaces externos, zoom y menús ----------------------
 
 fn is_local(url: &Url) -> bool {
-    // tauri.localhost: la pantalla de arranque en Windows.
-    matches!(url.host_str(), Some("127.0.0.1") | Some("localhost") | Some("tauri.localhost"))
-        || !matches!(url.scheme(), "http" | "https")
+    is_splash(url) || matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
+}
+
+/// Lo que puede cargarse dentro de la ventana. Lo de fuera va al navegador, y un
+/// fichero soltado fuera de su recuadro no sustituye a Nexus.
+fn may_navigate(url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" if !is_local(url) => {
+            sys::open_url(url.as_str());
+            false
+        }
+        "mailto" => {
+            sys::open_url(url.as_str());
+            false
+        }
+        "file" => false,
+        _ => true,        // blob:, data: y about: son de los visores de Nexus
+    }
+}
+
+/// `informe.csv` → `informe (1).csv` si ya existe: una descarga no pisa otra.
+fn free_name(p: &Path) -> PathBuf {
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut out = p.to_path_buf();
+    let mut n = 1;
+    while out.exists() {
+        out = p.with_file_name(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    out
 }
 
 pub fn toast(app: &tauri::AppHandle, text: &str) {
@@ -384,9 +516,9 @@ fn toggle_login(app: &tauri::AppHandle) {
     }
     let _ = app.state::<LoginItem>().0.set_checked(sys::login_enabled());
     toast(app, if sys::login_enabled() {
-        "Nexus SR will start hidden when you log in"
+        tr("Nexus SR will start hidden when you log in", "Nexus SR se abrirá oculto al iniciar sesión")
     } else {
-        "Nexus SR will no longer start at login"
+        tr("Nexus SR will no longer start at login", "Nexus SR ya no se abrirá al iniciar sesión")
     });
 }
 
@@ -396,36 +528,50 @@ struct Downloads(Mutex<Vec<(String, PathBuf)>>);
 
 // ---- Tamaño y posición de la ventana ------------------------------------------
 // Se recuerdan entre sesiones (window.txt: x y ancho alto, en puntos). Se guardan
-// al ocultar la ventana y al salir; al abrir, solo se usan si caen en alguna
-// pantalla conectada (un monitor externo desenchufado no deja la ventana fuera).
+// al ocultar la ventana y al salir; al abrir se ajustan a la pantalla en la que
+// caen (la del portátil puede ser menor que el monitor de ayer), y si no caen en
+// ninguna se usa el tamaño de fábrica.
 
-struct WinRect(Mutex<Option<(f64, f64, f64, f64)>>);
+type Rect = (f64, f64, f64, f64);
+struct WinRect(Mutex<Option<Rect>>);
+
+/// Alto de la barra de título, que en Windows va aparte del contenido.
+const TITLE_BAR: f64 = if cfg!(windows) { 40.0 } else { 0.0 };
+
+fn fit((x, y, w, h): Rect, screens: &[Rect]) -> Option<Rect> {
+    // ¿Se ve al menos un trozo de la barra (100×40)? Mejor la que tiene su centro.
+    let seen = |s: &&Rect| x + w - 100.0 > s.0 && x + 100.0 < s.0 + s.2 && y + 40.0 > s.1 && y < s.1 + s.3 - 40.0;
+    let mid = |s: &&Rect| x + w / 2.0 >= s.0 && x + w / 2.0 < s.0 + s.2;
+    let s = screens.iter().filter(seen).find(mid).or_else(|| screens.iter().find(seen))?;
+    let (w, h) = (w.min(s.2), h.min(s.3 - TITLE_BAR));
+    // 8 px de margen: los bordes invisibles de las ventanas de Windows.
+    let x = x.min(s.0 + s.2 - w + 8.0).max(s.0 - 8.0);
+    let y = y.min(s.1 + s.3 - TITLE_BAR - h).max(s.1);
+    Some((x, y, w, h))
+}
 
 fn win_file() -> PathBuf {
     window_home().join("window.txt")
 }
 
-fn load_win(app: &tauri::AppHandle) -> Option<(f64, f64, f64, f64)> {
+fn load_win(app: &tauri::AppHandle) -> Option<Rect> {
     let txt = fs::read_to_string(win_file()).ok()?;
     let v: Vec<f64> = txt.split_whitespace().filter_map(|t| t.parse().ok()).collect();
     if v.len() != 4 || v[2] < 600.0 || v[3] < 400.0 {
         return None;
     }
-    let (x, y, w, h) = (v[0], v[1], v[2], v[3]);
-    // ¿Se ve al menos un trozo de la barra (100×40) en alguna pantalla?
-    let visible = app.available_monitors().ok()?.iter().any(|m| {
-        let sf = m.scale_factor();
-        let p = m.position().to_logical::<f64>(sf);
-        let sz = m.size().to_logical::<f64>(sf);
-        x + w - 100.0 > p.x && x + 100.0 < p.x + sz.width && y + 40.0 > p.y && y < p.y + sz.height - 40.0
-    });
-    visible.then_some((x, y, w, h))
+    let screens: Vec<Rect> = app.available_monitors().ok()?.iter().map(|m| {
+        let (sf, a) = (m.scale_factor(), m.work_area());
+        let (p, sz) = (a.position.to_logical::<f64>(sf), a.size.to_logical::<f64>(sf));
+        (p.x, p.y, sz.width, sz.height)
+    }).collect();
+    fit((v[0], v[1], v[2], v[3]), &screens)
 }
 
-/// Toma nota del rectángulo actual (no si está maximizada o a pantalla completa).
+/// Toma nota del rectángulo actual (no si está maximizada, minimizada o a pantalla completa).
 fn track_win(w: &tauri::Window) {
     if w.is_maximized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false)
-        || !w.is_visible().unwrap_or(false) {
+        || w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
         return;
     }
     let (Ok(sf), Ok(pos), Ok(size)) = (w.scale_factor(), w.outer_position(), w.inner_size()) else { return };
@@ -446,17 +592,19 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
     let h_dl = app.clone();
-    let h_new = app.clone();
     let saved = load_win(app);
     let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Nexus SR")
-        .min_inner_size(1024.0, 680.0);
+        .min_inner_size(900.0, 560.0)
+        // Soltar ficheros es cosa de la página: Nexus tiene sus recuadros para PDF.
+        .disable_drag_drop_handler()
+        .on_navigation(may_navigate);
     b = match saved {
         Some((x, y, w, h)) => {
             app.state::<WinRect>().0.lock().unwrap().replace((x, y, w, h));
             b.inner_size(w, h).position(x, y)
         }
-        None => b.inner_size(1440.0, 900.0).center(),
+        None => b.inner_size(1440.0, 900.0).center().prevent_overflow(),
     };
     let w = sys::title_bar(b)
         .on_page_load(|w, payload| {
@@ -464,22 +612,23 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
                 let z = *w.app_handle().state::<Zoom>().0.lock().unwrap();
                 let _ = w.eval(&zoom_css_js(z));
                 sys::place_lights(&w);
-                if payload.url().host_str() == Some("127.0.0.1") {
-                    mark_ready();
-                }
+                page_loaded(w.app_handle(), payload.url());
             }
         })
         // Lanzada al iniciar sesión: nace oculta; R arranca igual por detrás.
         // No cuenta para el apagado de 3 h: ese reloj solo corre cuando el
         // usuario cierra la ventana.
         .visible(!flag("--hidden"))
+        .initialization_script(format!("window.__nexusLang='{}';", tr("en", "es")))
         .initialization_script(include_str!("page.js"))
         .initialization_script(sys::PAGE_SCRIPT)
         .on_download(move |_wv, event| {
             match event {
                 DownloadEvent::Requested { url, destination } => {
-                    // wry ya propone ~/Downloads/<nombre> sin pisar uno existente.
-                    log(&format!("descarga: {} -> {}", url, destination.display()));
+                    *destination = free_name(destination);
+                    // Nunca la URL: en una figura (data:) es la imagen entera.
+                    log(&format!("descarga ({}): {}", url.scheme(),
+                                 destination.file_name().unwrap_or_default().to_string_lossy()));
                     h_dl.state::<Downloads>().0.lock().unwrap()
                         .push((url.to_string(), destination.clone()));
                 }
@@ -494,9 +643,9 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
                         .unwrap_or_else(|| "file".into());
                     log(&format!("descarga terminada ({success}): {name}"));
                     let msg = if success {
-                        format!("Saved to Downloads: {name}")
+                        format!("{}: {name}", tr("Saved to Downloads", "Guardado en Descargas"))
                     } else {
-                        format!("Download failed: {name}")
+                        format!("{}: {name}", tr("Download failed", "No se pudo descargar"))
                     };
                     toast(&h_dl, &msg);
                 }
@@ -505,13 +654,9 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
             true
         })
         .on_new_window(move |url, _features| {
-            if is_local(&url) {
-                // Una página de Nexus que pide ventana nueva: se abre en la misma.
-                if let Some(w) = h_new.get_webview_window("main") {
-                    let _ = w.navigate(url);
-                }
-            } else {
-                log(&format!("enlace externo al navegador: {}", url.host_str().unwrap_or("")));
+            // Nunca sobre Nexus: un PDF «en otra pestaña» lo sustituía sin vuelta atrás.
+            if matches!(url.scheme(), "http" | "https" | "mailto") {
+                log(&format!("al navegador del sistema: {}", url.host_str().unwrap_or(url.scheme())));
                 sys::open_url(url.as_str());
             }
             NewWindowResponse::Deny
@@ -519,11 +664,13 @@ fn build_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
     let z = *app.state::<Zoom>().0.lock().unwrap();
     let _ = w.set_zoom(z);
-    if let Ok(u) = w.url() {
-        app.state::<Splash>().0.lock().unwrap().replace(u);
-    }
     sys::place_lights(&w);
     sys::allow_pinch(&w);
+    sys::page_dialogs(&w);
+    // La abre un lanzador oculto: Windows la dejaría detrás de lo que haya delante.
+    if cfg!(windows) && !flag("--hidden") {
+        let _ = w.set_focus();
+    }
     Ok(())
 }
 
@@ -576,14 +723,14 @@ fn idle_watch(app: tauri::AppHandle) {
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
     let mut m = MenuBuilder::new(app)
-        .item(&MenuItemBuilder::with_id("tray_open", "Open Nexus SR").build(app)?);
+        .item(&MenuItemBuilder::with_id("tray_open", tr("Open Nexus SR", "Abrir Nexus SR")).build(app)?);
     if cfg!(windows) {        // en macOS está en el menú de la aplicación
-        let login = CheckMenuItemBuilder::with_id("login", "Open at Login")
+        let login = CheckMenuItemBuilder::with_id("login", tr("Open at Login", "Abrir al iniciar sesión"))
             .checked(sys::login_enabled()).build(app)?;
         app.manage(LoginItem(login.clone()));
         m = m.separator().item(&login);
     }
-    let menu = m.separator().item(&MenuItemBuilder::with_id("tray_quit", "Quit Nexus SR").build(app)?).build()?;
+    let menu = m.separator().item(&MenuItemBuilder::with_id("tray_quit", tr("Quit Nexus SR", "Salir de Nexus SR")).build(app)?).build()?;
     sys::tray_icon(tauri::tray::TrayIconBuilder::with_id("nexus"))?
         .tooltip("Nexus SR")
         .menu(&menu)
@@ -594,6 +741,19 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 fn main() {
     log(&format!("---- inicio de la ventana {}{} ----", env!("CARGO_PKG_VERSION"),
                  if flag("--hidden") { " (oculta, inicio de sesión)" } else { "" }));
+    remember_app_dir(&env::args().collect::<Vec<_>>());
+    if flag("--hidden") && !own_r() && app_dir().is_none() {
+        // Nexus se desinstaló y quedó el arranque al iniciar sesión.
+        let _ = sys::set_login(false);
+        return;
+    }
+    // Sin WebView2 (Windows 10 antiguos) Tauri saca un aviso y se cae: se sale antes,
+    // con un código propio, y el lanzador abre el navegador.
+    #[cfg(windows)]
+    if let Err(e) = tauri::webview_version() {
+        log(&format!("sin WebView2: {e}"));
+        std::process::exit(12);
+    }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = sys::single_instance(builder);
@@ -636,9 +796,22 @@ fn main() {
                     api.prevent_close();
                     track_win(window);
                     save_win(window.app_handle());
-                    let _ = window.hide();
                     window.app_handle().state::<HiddenSince>().0.lock().unwrap()
                         .replace(Instant::now());
+                    if cfg!(target_os = "macos") && window.is_fullscreen().unwrap_or(false) {
+                        // Ocultarla a pantalla completa deja un escritorio en negro:
+                        // primero sale (la animación dura ~1 s) y luego se oculta.
+                        let _ = window.set_fullscreen(false);
+                        let w = window.clone();
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(1300));
+                            if w.app_handle().state::<HiddenSince>().0.lock().unwrap().is_some() {
+                                let _ = w.hide();
+                            }
+                        });
+                    } else {
+                        let _ = window.hide();
+                    }
                     log(&format!("ventana oculta; saldrá sola en {} min",
                                  idle_limit().as_secs() / 60));
                 }
@@ -652,7 +825,15 @@ fn main() {
             build_window(&handle)?;
             let watcher = handle.clone();
             thread::spawn(move || idle_watch(watcher));
-            thread::spawn(move || boot(handle));
+            // El arranque lo lanza la carga de la primera página (page_loaded); esto
+            // es por si no llegase a avisar.
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(15));
+                if handle.state::<Splash>().0.lock().unwrap().is_none() {
+                    log("la pantalla de arranque no ha avisado: se arranca igual");
+                    boot(handle);
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -668,4 +849,48 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LAPTOP: Rect = (0.0, 0.0, 1280.0, 680.0);
+    const EXTERNAL: Rect = (1280.0, 0.0, 2560.0, 1400.0);
+
+    #[test]
+    fn a_window_that_fits_stays_where_it_was() {
+        assert_eq!(fit((100.0, 50.0, 1000.0, 600.0), &[LAPTOP]), Some((100.0, 50.0, 1000.0, 600.0)));
+        assert_eq!(fit((1400.0, 60.0, 1440.0, 900.0), &[LAPTOP, EXTERNAL]), Some((1400.0, 60.0, 1440.0, 900.0)));
+    }
+
+    #[test]
+    fn a_window_from_a_bigger_screen_is_shrunk_into_view() {
+        let (x, y, w, h) = fit((60.0, 40.0, 2200.0, 1300.0), &[LAPTOP]).unwrap();
+        assert!(w <= 1280.0 && h + TITLE_BAR <= 680.0 && x + w <= 1288.0 && y >= 0.0);
+    }
+
+    #[test]
+    fn a_window_on_an_unplugged_screen_is_forgotten() {
+        assert_eq!(fit((1400.0, 60.0, 1440.0, 900.0), &[LAPTOP]), None);
+    }
+
+    #[test]
+    fn only_local_pages_load_inside() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        assert!(is_local(&u("http://127.0.0.1:7878/")) && is_local(&u("http://tauri.localhost/")));
+        assert!(!is_local(&u("https://doi.org/10.1/x")) && !is_local(&u("mailto:a@b.c")));
+        assert!(!may_navigate(&u("file:///tmp/x.pdf")) && may_navigate(&u("blob:http://127.0.0.1/1")));
+    }
+
+    #[test]
+    fn a_download_never_replaces_another() {
+        let d = env::temp_dir().join(format!("nxw{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.csv");
+        assert_eq!(free_name(&f), f);
+        fs::write(&f, "1").unwrap();
+        assert_eq!(free_name(&f), d.join("a (1).csv"));
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

@@ -31,11 +31,34 @@ pub fn start_launcher(script: &Path, dir: &Path) -> io::Result<Child> {
         .arg(script)
         .current_dir(dir)
         .env("NEXUS_FROM_WINDOW", "1")
+        // Si a la ventana la abrió el actualizador, esto no va con este arranque.
+        .env_remove("NEXUS_UPDATE_RELAUNCH")
+        .env_remove("NEXUS_AFTER_UPDATE")
+        .env_remove("NEXUS_NO_BROWSER")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
+}
+
+/// La carpeta de datos del alumno (la de rappdirs en R).
+pub fn data_dir() -> PathBuf {
+    env_path("LOCALAPPDATA").join("Nexus").join("NexusSR")
+}
+
+/// ¿Hay otro lanzador, o el que aplica una actualización, en marcha?
+pub fn launcher_running() -> bool {
+    let q = "if (Get-CimInstance Win32_Process -Filter \"Name='powershell.exe' OR Name='pwsh.exe'\" | \
+             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'Start_NexusSR_win\\.ps1|Apply_update_win\\.ps1' }) { exit 0 } else { exit 1 }";
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", q])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|st| st.success())
 }
 
 pub fn open_url(url: &str) {
@@ -61,6 +84,7 @@ pub fn tray_icon(b: tauri::tray::TrayIconBuilder<tauri::Wry>) -> tauri::Result<t
 /// Abrir Nexus con la ventana ya abierta la trae al frente en vez de duplicarla.
 pub fn single_instance(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     b.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        remember_app_dir(&args);
         if !args.iter().any(|a| a == "--hidden") {
             show_main(app);
         }
@@ -70,6 +94,7 @@ pub fn single_instance(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
 pub fn place_lights(_w: &tauri::WebviewWindow) {}
 pub fn allow_pinch(_w: &tauri::WebviewWindow) {}
 pub fn reset_pinch(_w: &tauri::WebviewWindow) {}
+pub fn page_dialogs(_w: &tauri::WebviewWindow) {}      // WebView2 ya los trae
 
 // ---- Abrir al iniciar sesión (oculta): la clave Run del usuario ----------------
 

@@ -35,25 +35,39 @@
   @keyframes nx-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .7; transform: scale(.97); } }
   #err { display: none; max-width: 460px; text-align: center; margin-top: 18px; font-size: 13px; color: #a32d2d; }
   body.failed .bar, body.failed .tips { display: none; }
-  body.failed #err { display: block; }
+  body.failed #err { display: block; white-space: pre-line; -webkit-user-select: text; }
+  #again { display: none; margin-top: 18px; padding: 9px 20px; border: 0; border-radius: 8px;
+           background: #2563eb; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  body.failed #again { display: inline-block; }
 </style>
 </head>
 <body data-tauri-drag-region="deep">
   <img src="logo.png" alt="Nexus SR">
   <div class="bar"><div class="fill"></div></div>
   <div class="msg" id="msg">Loading Nexus SR...</div>
-  <div class="tips"><b>&#x1f4a1; Did you know?</b><span>The Smart Prioritization uses active learning to rank the most relevant studies first.</span></div>
+  <div class="tips"><b id="tipt">&#x1f4a1; Did you know?</b><span id="tip">The Smart Prioritization uses active learning to rank the most relevant studies first.</span></div>
   <div id="err"></div>
+  <button id="again" onclick="location.reload()">Try again</button>
   <script>
+    var ES = window.__nexusLang === "es";
+    function put(id, text) { document.getElementById(id).textContent = text; }
+    if (ES) {
+      put("msg", "Cargando Nexus SR...");
+      put("tipt", "\u{1f4a1} \u00bfSab\u00edas que...?");
+      put("tip", "La priorizaci\u00f3n inteligente aprende de tus decisiones y pone primero los estudios m\u00e1s relevantes.");
+      put("again", "Reintentar");
+    }
     // Primer arranque: el lanzador está instalando los paquetes de R.
     window.nexusSlow = function () {
-      document.getElementById("msg").textContent = "Still working. The first time, installing what Nexus SR needs can take 10 to 25 minutes.";
+      put("msg", ES
+        ? "Sigue en marcha. La primera vez, instalar lo que Nexus SR necesita puede tardar de 10 a 25 minutos."
+        : "Still working. The first time, installing what Nexus SR needs can take 10 to 25 minutes.");
     };
     // La ventana (main.rs) llama a esto si R no llega a arrancar.
     window.nexusFailed = function (text) {
       document.body.classList.add("failed");
-      document.getElementById("msg").textContent = "Nexus SR could not start.";
-      document.getElementById("err").textContent = text;
+      put("msg", ES ? "Nexus SR no se pudo abrir." : "Nexus SR could not start.");
+      put("err", text);
     };
   </script>
 </body>

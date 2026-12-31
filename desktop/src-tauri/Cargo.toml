@@ -11,8 +11,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Solo para colocar el semáforo de macOS sobre la barra de Nexus (las mismas
-# versiones que ya usa Tauri).
+# Para colocar el semáforo de macOS sobre la barra de Nexus y para los avisos e
+# impresión de la página (las mismas versiones que ya usa Tauri).
+block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
