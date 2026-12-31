@@ -1,0 +1,112 @@
+# smoke_start.ps1 - el lanzador de Windows ENTERO, con R y la ventana de verdad.
+#
+# Monta una carpeta como la de un alumno (con un run_app.R de mentira que tarda en
+# cargar y sirve una pagina) y ejecuta Start_NexusSR_win.ps1 como lo hace el icono:
+#   1. primer arranque: instala los paquetes (de mentira), arranca R e instala y
+#      abre la ventana;
+#   2. tres clics a la vez con Nexus apagado: un R y una ventana;
+#   3. actualizar con la ventana abierta: R nuevo y ventana nueva;
+#   4. abrir la ventana con Nexus apagado: llama ella al lanzador.
+# En ningun caso se abre el navegador ni sale un aviso de error.
+# ASCII puro, como el lanzador.
+param([Parameter(Mandatory = $true)][string]$Launcher, [Parameter(Mandatory = $true)][string]$Exe)
+$ErrorActionPreference = "Stop"
+
+$work = Join-Path $env:TEMP "nxstart_$(Get-Random)"
+$DIR = Join-Path $work "Nexus SR app"
+New-Item -ItemType Directory -Force -Path "$DIR\window", "$work\data" | Out-Null
+Copy-Item (Resolve-Path $Launcher) "$DIR\Start_NexusSR_win.ps1"
+Copy-Item (Resolve-Path $Exe) "$DIR\window\nexus-sr-window.exe"
+Set-Content "$DIR\VERSION" "9.0.0"
+Set-Content "$DIR\window\VERSION" "1.0.0"
+Set-Content "$DIR\install_core_packages.R" "cat('fake install\n')"
+Set-Content "$DIR\run_app.R" @'
+cat("start\n", file = "r_starts.txt", append = TRUE)
+site <- file.path(tempdir(), "site")
+dir.create(file.path(site, "nexus-live"), recursive = TRUE)
+writeLines("Nexus SR", file.path(site, "nexus-alive.txt"))
+writeLines(c("0", readLines("VERSION")[1]), file.path(site, "nexus-live", "heartbeat.txt"))
+writeLines("<html><body><h1>Nexus</h1></body></html>", file.path(site, "index.html"))
+Sys.sleep(8)
+system2("python", c("-m", "http.server", Sys.getenv("SHINY_PORT"), "--bind", "127.0.0.1",
+                    "--directory", shQuote(site)), stdout = FALSE, stderr = FALSE)
+'@
+$env:NEXUS_DATA_DIR = "$work\data"
+$HOME_WIN = Join-Path $env:LOCALAPPDATA "NexusSR\window"
+$LOG = Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_students.log"
+if (Test-Path $LOG) { Remove-Item $LOG }
+
+function Click {
+  Start-Process powershell.exe -PassThru -WindowStyle Hidden `
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$DIR\Start_NexusSR_win.ps1`""
+}
+function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
+function Starts { if (Test-Path "$DIR\r_starts.txt") { @(Get-Content "$DIR\r_starts.txt").Count } else { 0 } }
+function In-Log($t) { @(Select-String -Path $LOG -SimpleMatch $t -ErrorAction SilentlyContinue).Count }
+function Up {
+  try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:7878/nexus-alive.txt").StatusCode -eq 200 } catch { return $false }
+}
+function Wait-For($what, $sec, [scriptblock]$ok) {
+  $t = Get-Date
+  while (((Get-Date) - $t).TotalSeconds -lt $sec) {
+    if (& $ok) { Write-Host ("OK: {0} ({1:n0} s)" -f $what, ((Get-Date) - $t).TotalSeconds); return }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "FAILED: $what (after $sec s): windows $((Windows).Count), R starts $(Starts), up $(Up)"
+}
+function Check($what, $starts) {
+  Start-Sleep -Seconds 3                      # por si alguien abre algo de mas
+  if ((Windows).Count -ne 1 -or (Starts) -ne $starts) { throw "FAILED: ${what}: windows $((Windows).Count) (expected 1), R starts $(Starts) (expected $starts)" }
+  if ((In-Log "Opening the browser") -gt 0) { throw "FAILED: ${what}: the browser was opened" }
+  Write-Host "OK: $what"
+}
+function Stop-All {
+  Windows | ForEach-Object { $_.Kill(); $null = $_.WaitForExit(5000) }
+  Get-NetTCPConnection -LocalPort 7878 -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Seconds 3
+}
+$READY = Join-Path $HOME_WIN "ready.txt"
+$shown = "Nexus SR is open in its own window"
+
+try {
+  $null = Click
+  Wait-For "first start: installs, starts R and shows the window" 120 { (In-Log $shown) -eq 1 }
+  Check "first start: one R, one window, no browser" 1
+  if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the first run did not install the packages" }
+
+  $null = Click
+  Wait-For "a click with Nexus open shows the same window" 30 { (In-Log $shown) -eq 2 }
+  Check "a second click starts nothing" 1
+
+  Stop-All
+  Remove-Item -Recurse -Force $HOME_WIN
+  1..3 | ForEach-Object { $null = Click }
+  Wait-For "three clicks at once with Nexus off" 90 { (Up) -and (In-Log $shown) -ge 3 }
+  Check "three clicks at once: one R, one window" 2
+
+  # Lo que hace Apply_update_win.ps1: cerrar R, arrancar el nuevo y ensenarlo.
+  $old = (Windows)[0].Id
+  Set-Content "$DIR\VERSION" "9.0.1"
+  Set-Content "$DIR\window\VERSION" "1.0.1"
+  Get-NetTCPConnection -LocalPort 7878 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+  $env:NEXUS_UPDATE_RELAUNCH = "1"; $null = Click; Remove-Item Env:NEXUS_UPDATE_RELAUNCH
+  Wait-For "update: the new R answers" 60 { Up }
+  $n = In-Log $shown
+  $env:NEXUS_AFTER_UPDATE = "1"; $null = Click; Remove-Item Env:NEXUS_AFTER_UPDATE
+  Wait-For "update: the new window shows it" 60 { (In-Log $shown) -gt $n }
+  Check "update: one R, one window" 3
+  if ((Windows)[0].Id -eq $old -or (Get-Content "$HOME_WIN\VERSION") -ne "1.0.1") { throw "FAILED: update: the old window is still there" }
+
+  Stop-All
+  if (Test-Path $READY) { Remove-Item $READY }
+  Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN -ArgumentList "--app-dir `"$DIR`""
+  Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
+  Check "opened from the window: one R, one window" 4
+} finally {
+  Write-Host "---- launcher log"; Get-Content $LOG -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- window log"; Get-Content "$HOME_WIN\window.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+  Get-ChildItem (Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_R_std*.log") -ErrorAction SilentlyContinue |
+    ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 15 | ForEach-Object { Write-Host "    $_" } }
+  Stop-All
+}
