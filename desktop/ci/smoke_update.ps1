@@ -72,7 +72,11 @@ foreach ($pkg in "shiny", "bslib", "DBI", "RSQLite") {
   New-Item -ItemType Directory -Force -Path "$Lib\$pkg" | Out-Null
   Set-Content "$Lib\$pkg\DESCRIPTION" @("Package: $pkg", "Version: 1.0")
 }
-$env:R_LIBS_USER = $Lib; $env:R_LIBS = $Lib; $env:NEXUS_DATA_DIR = $DATA
+# Tambien como variables del usuario: lo que nace por WMI recibe esas, no las de aqui.
+$vars = @{ R_LIBS_USER = $Lib; R_LIBS = $Lib; NEXUS_DATA_DIR = $DATA }
+foreach ($k in $vars.Keys) {
+  Set-Item "Env:$k" $vars[$k]; [Environment]::SetEnvironmentVariable($k, $vars[$k], "User")
+}
 $HOME_WIN = Join-Path $env:LOCALAPPDATA "NexusSR\window"
 $LOG = Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_students.log"
 # El instalador de paquetes, de mentira: aqui no se prueba.
@@ -206,6 +210,7 @@ try {
   Write-Host "---- R starts"; Lines "$DATA\r_starts.txt" | ForEach-Object { Write-Host "    $_" }
   Write-Host "---- launcher log"; Lines $LOG | ForEach-Object { Write-Host "    $_" }
   Windows | ForEach-Object { $_.Kill() }
+  foreach ($k in $vars.Keys) { [Environment]::SetEnvironmentVariable($k, $null, "User") }
   Get-NetTCPConnection -LocalPort 7878 -State Listen -ErrorAction SilentlyContinue |
     ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
 }
