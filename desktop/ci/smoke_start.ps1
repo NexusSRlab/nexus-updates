@@ -31,6 +31,13 @@ Sys.sleep(8)
 system2("python", c("-m", "http.server", Sys.getenv("SHINY_PORT"), "--bind", "127.0.0.1",
                     "--directory", shQuote(site)), stdout = FALSE, stderr = FALSE)
 '@
+# Paquetes de mentira: el lanzador solo mira si R los encuentra. Sin ellos, cada
+# arranque volveria a "instalar" y no se probaria el normal.
+foreach ($pkg in "shiny", "bslib", "DBI", "RSQLite") {
+  New-Item -ItemType Directory -Force -Path "$work\lib\$pkg" | Out-Null
+  Set-Content "$work\lib\$pkg\DESCRIPTION" @("Package: $pkg", "Version: 1.0")
+}
+$env:R_LIBS_USER = "$work\lib"; $env:R_LIBS = "$work\lib"
 $env:NEXUS_DATA_DIR = "$work\data"
 $HOME_WIN = Join-Path $env:LOCALAPPDATA "NexusSR\window"
 $LOG = Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_students.log"
@@ -103,9 +110,10 @@ try {
   Start-Process "$HOME_WIN\nexus-sr-window.exe" -WorkingDirectory $HOME_WIN -ArgumentList "--app-dir `"$DIR`""
   Wait-For "the window, opened with Nexus off, starts it" 90 { (Test-Path $READY) -and (Up) }
   Check "opened from the window: one R, one window" 4
+  if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the packages were installed again" }
 } finally {
   Write-Host "---- launcher log"; if (Test-Path $LOG) { Get-Content $LOG | ForEach-Object { Write-Host "    $_" } }
-  Write-Host "---- window log"; if (Test-Path "$HOME_WIN\window.log") { Get-Content "$HOME_WIN\window.log" | ForEach-Object { Write-Host "    $_" } }
+  Write-Host "---- window log"; $wl = Join-Path (Split-Path $LOG) "NexusSR_window.log"; if (Test-Path $wl) { Get-Content $wl | ForEach-Object { Write-Host "    $_" } }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_R_std*.log") -ErrorAction SilentlyContinue |
     ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 15 | ForEach-Object { Write-Host "    $_" } }
   Stop-All
