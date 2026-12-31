@@ -47,10 +47,19 @@ pub fn data_dir() -> PathBuf {
     env_path("LOCALAPPDATA").join("Nexus").join("NexusSR")
 }
 
-/// ¿Hay otro lanzador, o el que aplica una actualización, en marcha?
+/// ¿Hay otro lanzador arrancando Nexus, instalando paquetes, o una actualización en
+/// marcha? Un lanzador sigue vivo mientras lo esté R (y detrás de su aviso de error),
+/// así que verlo no basta: cuenta si acaba de empezar o si su R es reciente.
 pub fn launcher_running() -> bool {
-    let q = "if (Get-CimInstance Win32_Process -Filter \"Name='powershell.exe' OR Name='pwsh.exe'\" | \
-             Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'Start_NexusSR_win\\.ps1|Apply_update_win\\.ps1' }) { exit 0 } else { exit 1 }";
+    let q = "$p = @(Get-CimInstance Win32_Process); $now = Get-Date; \
+             $l = @($p | Where-Object { $_.Name -match '^(powershell|pwsh)' -and $_.ProcessId -ne $PID -and \
+               $_.CommandLine -match 'Start_NexusSR_win\\.ps1|Apply_update_win\\.ps1' }); \
+             if ($l.Count -eq 0) { exit 1 } \
+             if ($l | Where-Object { $_.CommandLine -match 'Apply_update_win|-InstallPackages' -or \
+               ($now - $_.CreationDate).TotalSeconds -lt 120 }) { exit 0 } \
+             if ($p | Where-Object { $_.Name -notmatch '^(powershell|pwsh)' -and $_.CommandLine -match 'run_app\\.R' -and \
+               ($now - $_.CreationDate).TotalSeconds -lt 360 }) { exit 0 } \
+             exit 1";
     Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", q])
         .stdin(Stdio::null())

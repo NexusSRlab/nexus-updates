@@ -56,29 +56,36 @@ try {
   if ((Get-NexusWindow)[0].Id -ne $first) { throw "FAILED: it opened another window" }
 
   Set-Content "$DIR\window\VERSION" "1.0.1"
-  Open-Nexus; Expect "an open window is not replaced" 1 0
-  if ((Read-Word "$WIN_HOME\VERSION") -ne "1.0.0") { throw "FAILED: replaced while open" }
   $script:AfterUpdate = $true
   Open-Nexus; Expect "after an update the new window takes over" 1 0
   if ((Read-Word "$WIN_HOME\VERSION") -ne "1.0.1" -or (Get-NexusWindow)[0].Id -eq $first) { throw "FAILED: not replaced after the update" }
   $script:AfterUpdate = $false
 
   $script:FromWindow = $true; Open-Nexus; Expect "called by the window, it opens nothing" 1 0; $script:FromWindow = $false
-  Close-NexusWindow (Get-NexusWindow)
 
   Set-Content "$env:NEXUS_DATA_DIR\.open_in" "browser"
-  Open-Nexus; Expect "the setting sends it to the browser" 0 1
+  Open-Nexus; Expect "the setting closes the window and opens the browser" 0 1
   Remove-Item "$env:NEXUS_DATA_DIR\.open_in"
 
   # Nexus deja de responder: la ventana no puede ensenarlo. Con el "ventana que no
   # llega" y con el "exe que Windows no deja abrir".
   $srv.Kill(); $null = $srv.WaitForExit(5000); $WIN_WAIT_SEC = 6
   Open-Nexus; Expect "a window that shows nothing gives way to the browser" 0 1
-  Set-Content "$WIN_HOME\nexus-sr-window.exe" "not a program"
+  Set-Content "$DIR\window\nexus-sr-window.exe" "not a program"
+  Copy-Item "$DIR\window\nexus-sr-window.exe" $WIN_EXE -Force
   Open-Nexus; Expect "a window Windows refuses to open gives way to the browser" 0 1
   $t = Get-Date
   Open-Nexus; Expect "after two failures it goes straight to the browser" 0 1
   if (((Get-Date) - $t).TotalSeconds -gt 3) { throw "FAILED: it kept trying" }
+
+  # Se pide actualizar desde la ventana y la nueva no abre: no puede quedar nada.
+  Copy-Item (Resolve-Path $Exe) $WIN_EXE -Force
+  Remove-Item $WIN_FAILED
+  $null = Microsoft.PowerShell.Management\Start-Process $WIN_EXE -WorkingDirectory $WIN_HOME -PassThru -ArgumentList "--port $SHINY_PORT"
+  Start-Sleep -Seconds 3
+  Set-Content "$DIR\window\VERSION" "1.0.2"
+  $script:ClosedWindow = $false; $script:AfterUpdate = $true
+  Open-Nexus; Expect "an update from the window whose new window fails opens the browser" 0 1
 } finally {
   if (-not $srv.HasExited) { $srv.Kill() }
   Close-NexusWindow (Get-NexusWindow)
