@@ -65,13 +65,14 @@ pub fn port() -> u16 {
         .unwrap_or(if own_r() { 7870 } else { 7878 })
 }
 
-/// Horas que la ventana puede pasar oculta antes de que la app salga sola (y con
-/// ella Nexus). NEXUS_IDLE_MINUTES solo para probarlo.
+/// Lo que la ventana puede pasar oculta antes de que la app salga sola (y con ella
+/// Nexus): los minutos que el alumno haya puesto en ⚙️ «Seguir en marcha tras
+/// cerrar», y 3 horas si no lo ha tocado. NEXUS_IDLE_MINUTES solo para probarlo.
 fn idle_limit() -> Duration {
-    match env::var("NEXUS_IDLE_MINUTES").ok().and_then(|m| m.parse::<u64>().ok()) {
-        Some(m) if m > 0 => Duration::from_secs(m * 60),
-        _ => Duration::from_secs(3 * 3600),
-    }
+    let chosen = env::var("NEXUS_IDLE_MINUTES").ok()
+        .or_else(|| fs::read_to_string(sys::data_dir().join(".shutdown_grace_min")).ok())
+        .and_then(|m| m.trim().parse::<u64>().ok());
+    Duration::from_secs(chosen.map_or(3 * 3600, |m| m * 60))
 }
 
 /// Desde cuándo está oculta la ventana (None = visible).
@@ -705,12 +706,11 @@ pub fn show_main(app: &tauri::AppHandle) {
 
 /// Si la ventana lleva oculta más del límite, la app sale sola (y Exit apaga R).
 fn idle_watch(app: tauri::AppHandle) {
-    let limit = idle_limit();
-    let tick = Duration::from_secs(if limit < Duration::from_secs(600) { 5 } else { 60 });
     loop {
-        thread::sleep(tick);
+        thread::sleep(Duration::from_secs(15));
         let since = *app.state::<HiddenSince>().0.lock().unwrap();
         if let Some(t) = since {
+            let limit = idle_limit();
             if t.elapsed() >= limit {
                 log(&format!("{} min oculta sin usarse: se cierra", limit.as_secs() / 60));
                 app.exit(0);
