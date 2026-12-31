@@ -49,7 +49,14 @@ function Click {
 }
 function Windows { @(Get-Process -Name "nexus-sr-window" -ErrorAction SilentlyContinue) }
 function Starts { if (Test-Path "$DIR\r_starts.txt") { @(Get-Content "$DIR\r_starts.txt").Count } else { 0 } }
-function In-Log($t) { if (Test-Path $LOG) { @(Select-String -Path $LOG -SimpleMatch $t).Count } else { 0 } }
+# Un lanzador puede estar escribiendo en el registro justo ahora: se reintenta.
+function Lines($f) {
+  for ($i = 0; $i -lt 40 -and (Test-Path $f); $i++) {
+    try { return @(Get-Content $f -ErrorAction Stop) } catch { Start-Sleep -Milliseconds 50 }
+  }
+  return @()
+}
+function In-Log($t) { @(Lines $LOG | Where-Object { "$_".Contains($t) }).Count }
 function Up {
   try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:7878/nexus-alive.txt").StatusCode -eq 200 } catch { return $false }
 }
@@ -113,9 +120,9 @@ try {
   Check "opened from the window: one R, one window" 4
   if ((In-Log "Packages installed OK") -ne 1) { throw "FAILED: the packages were installed again" }
 } finally {
-  Write-Host "---- launcher log"; if (Test-Path $LOG) { Get-Content $LOG | ForEach-Object { Write-Host "    $_" } }
-  Write-Host "---- window log"; $wl = Join-Path (Split-Path $LOG) "NexusSR_window.log"; if (Test-Path $wl) { Get-Content $wl | ForEach-Object { Write-Host "    $_" } }
+  Write-Host "---- launcher log"; Lines $LOG | ForEach-Object { Write-Host "    $_" }
+  Write-Host "---- window log"; $wl = Join-Path (Split-Path $LOG) "NexusSR_window.log"; Lines $wl | ForEach-Object { Write-Host "    $_" }
   Get-ChildItem (Join-Path $env:LOCALAPPDATA "NexusSR\Logs\NexusSR_R_std*.log") -ErrorAction SilentlyContinue |
-    ForEach-Object { Write-Host "---- $($_.Name)"; Get-Content $_.FullName -Tail 15 | ForEach-Object { Write-Host "    $_" } }
+    ForEach-Object { Write-Host "---- $($_.Name)"; Lines $_.FullName | Select-Object -Last 15 | ForEach-Object { Write-Host "    $_" } }
   Stop-All
 }

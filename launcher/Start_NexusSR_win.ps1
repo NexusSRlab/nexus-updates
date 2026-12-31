@@ -26,11 +26,13 @@ $CLEAN_EXIT_NOTE = Join-Path $LOG_DIR "nexus_clean_exit.txt"
 $SHINY_PORT = 7878
 
 # Logging must never be the thing that kills the launcher.
+# Several launchers can write at once (someone clicking the icon three times):
+# the file is busy for a moment, so try again instead of losing the line.
 function Log($msg) {
-  try {
-    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    Add-Content -Path $LOG_FILE -Value "[$ts] $msg" -ErrorAction Stop
-  } catch {}
+  $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+  for ($try = 0; $try -lt 5; $try++) {
+    try { Add-Content -Path $LOG_FILE -Value "[$ts] $msg" -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 40 }
+  }
 }
 
 # The launcher runs hidden (via the .vbs), so a failure is invisible unless we
