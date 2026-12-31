@@ -142,11 +142,17 @@ jobs:
         run: .\desktop\ci\defender.ps1 -After -Files exe\nexus-sr-window.exe
 
   # Con qué forma de lanzarlo corre el actualizador, y si sobrevive a R.
+  # Solo a mano: ya respondió (F-0271) y no depende del código de la ventana.
   launch:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025, windows-11-arm]
+        # En ARM, R no tiene binario de processx: solo puede ir por WMI.
+        include:
+          - {os: windows-2022, need: D-with-console}
+          - {os: windows-2025, need: D-with-console}
+          - {os: windows-11-arm, need: F-system2-wmi}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -162,4 +168,4 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory rlib | Out-Null
           Rscript -e "install.packages('processx', lib = 'rlib', repos = 'https://cloud.r-project.org', type = 'binary')"
-          .\desktop\ci\probe_launch.ps1 -Lib (Resolve-Path rlib).Path
+          .\desktop\ci\probe_launch.ps1 -Lib (Resolve-Path rlib).Path -Need ${{ matrix.need }}

@@ -4,7 +4,8 @@
 # lanzador) y la actualiza como lo hace la app: el R viejo lanza el actualizador con
 # su nexus_update_launch_applier() y se cierra. Solo es de mentira run_app.R, que
 # sirve una pagina en vez de Nexus.
-#   1. desde la publicada, que no tiene ventana: acaba en la ventana nueva;
+#   1. desde la publicada, que no tiene ventana: acaba en la ventana nueva (si su forma
+#      de lanzarlo no sirve en este Windows, que siga abierta; y luego con el arreglo);
 #   2. con la ventana abierta y sin processx (el actualizador sale solo del job de R);
 #   3. algo retiene el .exe de la ventana (un antivirus): la actualizacion sigue;
 #   4. la version nueva no arranca: vuelve la anterior.
@@ -46,7 +47,12 @@ repeat {
     Sys.sleep(0.3); g <- readLines(go); unlink(go)
     `%||%` <- function(a, b) if (is.null(a)) b else a
     if (g[1] == "system2") requireNamespace <- function(...) FALSE
-    source("R/utils_updater.R", encoding = "UTF-8")
+    code <- readLines("R/utils_updater.R", warn = FALSE, encoding = "UTF-8")
+    # Hasta la 1.13.0 PowerShell se lanzaba sin consola y no hacia nada (F-0271): con
+    # "published" se prueba tal cual, y en lo demas se le pone el arreglo.
+    if (g[1] != "published" && !any(grepl("windows_detached_process = FALSE,", code, fixed = TRUE)))
+      code <- sub("cleanup = FALSE,$", "cleanup = FALSE, windows_detached_process = FALSE,", code)
+    eval(parse(text = code), globalenv())
     ok <- nexus_update_launch_applier(file.path(data, "updates", g[2], "app"), getwd(), g[2], data, port = 7878L)
     writeLines(c(isTRUE(ok), attr(ok, "error")), file.path(data, "launched.txt"))
     if (isTRUE(ok)) { Sys.sleep(1.5); quit(save = "no", status = 0, runLast = FALSE) }
@@ -140,7 +146,18 @@ try {
 
   Write-Host "== 1. from $FROM"
   $null = Stage "9.1.0" "1.0.0"
-  Update "processx" "9.1.0"
+  Update "published" "9.1.0"
+  Wait-For "$FROM says whether it could start the updater" 60 { Test-Path "$DATA\launched.txt" }
+  Start-Sleep -Seconds 1
+  $said = Lines "$DATA\launched.txt"
+  if ($said[0] -eq "FALSE") {
+    # Lo que les pasa a los alumnos de la 1.13.0: no se actualiza, pero no pierden Nexus.
+    Write-Host "NOTE: $FROM cannot start it here: $($said[1])"
+    Start-Sleep -Seconds 5
+    Must "it says so and stays open" ((Serving) -eq $FROM -and (Starts) -eq 1)
+    Remove-Item "$DATA\launched.txt"
+    Update "processx" "9.1.0"
+  }
   Wait-For "updated and shown in the new window" 120 { (Result).ok -eq $true -and (Shown) }
   Settled "9.1.0" "1.0.0" 1
   Must "the result says from where to where" ((Result).from -eq $FROM -and (Result).to -eq "9.1.0")
